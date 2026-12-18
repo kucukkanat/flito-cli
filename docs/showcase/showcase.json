@@ -70,5 +70,23 @@
       "changes": "cropped, then turned into 3D with FLiTo"
     },
     "orbit": "-20deg 80deg auto"
+  },
+  {
+    "slug": "barbarian",
+    "title": "Axe-and-shield barbarian",
+    "kind": "Character",
+    "hero": false,
+    "faces": "188,000",
+    "seconds": 183,
+    "credit": {
+      "title": "Barbarian",
+      "author": "kucukkanat",
+      "author_url": "https://github.com/kucukkanat",
+      "source_url": "",
+      "license": "used with the owner’s permission",
+      "license_url": "",
+      "changes": "label painted out, turned into 3D with FLiTo, display stand cut away"
+    },
+    "orbit": "-20deg 80deg auto"
   }
 ]

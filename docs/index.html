@@ -323,7 +323,7 @@ fetch('showcase/showcase.json').then(r => r.json()).then(items => {
       </div>
     </article>`).join('');
   document.getElementById('credits').innerHTML = items.map(it =>
-    `<li><b>${esc(it.title)}</b>: “${esc(it.credit.title)}” by ${esc(it.credit.author)}, <a href="${esc(it.credit.license_url)}">${esc(it.credit.license)}</a>, from <a href="${esc(it.credit.source_url)}">the original</a>${it.credit.changes ? ', ' + esc(it.credit.changes) : ''}.</li>`).join('');
+    `<li><b>${esc(it.title)}</b>: “${esc(it.credit.title)}” by ${esc(it.credit.author)}, ${it.credit.license_url ? `<a href="${esc(it.credit.license_url)}">${esc(it.credit.license)}</a>` : esc(it.credit.license)}${it.credit.source_url ? `, from <a href="${esc(it.credit.source_url)}">the original</a>` : ''}${it.credit.changes ? ', ' + esc(it.credit.changes) : ''}.</li>`).join('');
   const hero = items.find(i => i.hero) || items[0];
   const hm = document.getElementById('heroModel');
   hm.setAttribute('camera-orbit', hero.orbit || '20deg 78deg auto');

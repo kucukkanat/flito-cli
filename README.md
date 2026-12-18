@@ -25,13 +25,13 @@ That's the whole setup. The first run installs everything it needs **inside this
 Python or Homebrew for you to manage, nothing installed system-wide, and no server to start.
 
 <!-- GALLERY:START -->
-| **Bucket-hat chick** | **Treasure chest** | **Arcane spellbook** | **Big-eyed dragon** |
-|:-:|:-:|:-:|:-:|
-| <img src="docs/showcase/chick.jpg" width="170" alt="Bucket-hat chick: input picture"> | <img src="docs/showcase/chest.jpg" width="170" alt="Treasure chest: input picture"> | <img src="docs/showcase/spellbook.jpg" width="170" alt="Arcane spellbook: input picture"> | <img src="docs/showcase/dragon.jpg" width="170" alt="Big-eyed dragon: input picture"> |
-| <img src="docs/showcase/chick-3d.png" width="170" alt="Bucket-hat chick: generated 3D model"> | <img src="docs/showcase/chest-3d.png" width="170" alt="Treasure chest: generated 3D model"> | <img src="docs/showcase/spellbook-3d.png" width="170" alt="Arcane spellbook: generated 3D model"> | <img src="docs/showcase/dragon-3d.png" width="170" alt="Big-eyed dragon: generated 3D model"> |
+| **Bucket-hat chick** | **Treasure chest** | **Arcane spellbook** | **Big-eyed dragon** | **Axe-and-shield barbarian** |
+|:-:|:-:|:-:|:-:|:-:|
+| <img src="docs/showcase/chick.jpg" width="170" alt="Bucket-hat chick: input picture"> | <img src="docs/showcase/chest.jpg" width="170" alt="Treasure chest: input picture"> | <img src="docs/showcase/spellbook.jpg" width="170" alt="Arcane spellbook: input picture"> | <img src="docs/showcase/dragon.jpg" width="170" alt="Big-eyed dragon: input picture"> | <img src="docs/showcase/barbarian.jpg" width="170" alt="Axe-and-shield barbarian: input picture"> |
+| <img src="docs/showcase/chick-3d.png" width="170" alt="Bucket-hat chick: generated 3D model"> | <img src="docs/showcase/chest-3d.png" width="170" alt="Treasure chest: generated 3D model"> | <img src="docs/showcase/spellbook-3d.png" width="170" alt="Arcane spellbook: generated 3D model"> | <img src="docs/showcase/dragon-3d.png" width="170" alt="Big-eyed dragon: generated 3D model"> | <img src="docs/showcase/barbarian-3d.png" width="170" alt="Axe-and-shield barbarian: generated 3D model"> |
 
 <p align="center"><sub>Top: the one picture that went in. Bottom: the generated model, at default settings, about 4 minutes each on an M3 Pro.
-<a href="https://kucukkanat.github.io/flito-cli/#gallery">Spin them in 3D on the website.</a> Pictures CC BY 4.0, see <a href="CREDITS.md">CREDITS.md</a>.</sub></p>
+<a href="https://kucukkanat.github.io/flito-cli/#gallery">Spin them in 3D on the website.</a> Pictures CC BY 4.0 except the barbarian, used with its owner’s permission; see <a href="CREDITS.md">CREDITS.md</a>.</sub></p>
 <!-- GALLERY:END -->
 
 ## Quick start
