@@ -311,7 +311,8 @@ cd flito-cli</pre></div>
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-fetch('showcase/showcase.json', { cache: 'no-cache' })  // re-check it, so a gallery change shows at once.then(r => r.json()).then(items => {
+/* no-cache: re-check the list, so a gallery change shows at once */
+fetch('showcase/showcase.json', { cache: 'no-cache' }).then(r => r.json()).then(items => {
   const grid = document.getElementById('galleryGrid');
   grid.innerHTML = items.map(it => `
     <article class="item">
