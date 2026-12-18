@@ -1,0 +1,74 @@
+[
+  {
+    "slug": "chick",
+    "title": "Bucket-hat chick",
+    "kind": "Character",
+    "hero": true,
+    "faces": "200,000",
+    "seconds": 298,
+    "credit": {
+      "title": "Cute Chick",
+      "author": "iclartworks",
+      "author_url": "https://sketchfab.com/iclartworks",
+      "source_url": "https://sketchfab.com/3d-models/cute-chick-623cc9c755b0417f920037866065efcb",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "changes": "cropped, then turned into 3D with FLiTo"
+    },
+    "orbit": "70deg 80deg auto"
+  },
+  {
+    "slug": "chest",
+    "title": "Treasure chest",
+    "kind": "Prop",
+    "hero": false,
+    "faces": "200,000",
+    "seconds": 223,
+    "credit": {
+      "title": "Stylized Tresure Chest",
+      "author": "Mark Bai (bcfbox)",
+      "author_url": "https://sketchfab.com/bcfbox",
+      "source_url": "https://sketchfab.com/3d-models/stylized-tresure-chest-59c60d87d97b4105914aaaa2f10dfaff",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "changes": "cropped, then turned into 3D with FLiTo"
+    },
+    "orbit": "70deg 80deg auto"
+  },
+  {
+    "slug": "spellbook",
+    "title": "Arcane spellbook",
+    "kind": "Prop",
+    "hero": false,
+    "faces": "200,000",
+    "seconds": 211,
+    "credit": {
+      "title": "Arcane Spellbook",
+      "author": "Kayla Hill (kaylahill)",
+      "author_url": "https://sketchfab.com/kaylahill",
+      "source_url": "https://sketchfab.com/3d-models/arcane-spellbook-d3be15f30054493ab2bf5490426467b2",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "changes": "cropped, then turned into 3D with FLiTo"
+    },
+    "orbit": "70deg 80deg auto"
+  },
+  {
+    "slug": "dragon",
+    "title": "Big-eyed dragon",
+    "kind": "Character",
+    "hero": false,
+    "faces": "200,000",
+    "seconds": 208,
+    "credit": {
+      "title": "Cute Dragon",
+      "author": "shakiller",
+      "author_url": "https://sketchfab.com/shakiller",
+      "source_url": "https://sketchfab.com/3d-models/cute-dragon-df14ec74767c4598920132758dab8a49",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "changes": "cropped, then turned into 3D with FLiTo"
+    },
+    "orbit": "70deg 80deg auto"
+  }
+]

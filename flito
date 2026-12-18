@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+#
+# flito — one picture in, one 3D model (.glb) out, on an Apple-silicon Mac.
+#
+#   ./flito image.png                 # writes image.glb next to the image
+#   ./flito image.png -o model.glb    # pick the output path
+#   ./flito --help                    # everything else
+#
+# The first run installs everything it needs into .flito/ inside this repo (about 10 GB, 15-20 minutes):
+# pixi, Apple's ml-flito code at a pinned commit, its Python environment, and the model weights.
+# Nothing is installed system-wide; `./flito uninstall` (or deleting .flito/) removes it all.
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FLITO_HOME="${FLITO_HOME:-$REPO_DIR/.flito}"
+
+PIXI_VERSION="0.82.0"
+MLFLITO_REPO="https://github.com/apple-aiml-research/ml-flito.git"
+MLFLITO_COMMIT="8eb704e8fc34c09b86e939cfe105ced95a1cb78c"
+
+PIXI="$FLITO_HOME/bin/pixi"
+MLFLITO_DIR="$FLITO_HOME/ml-flito"
+STAMP="$FLITO_HOME/.installed-$MLFLITO_COMMIT"
+
+# ---------------------------------------------------------------------------------------------------------------
+# Output helpers (colour only on a terminal, and never when NO_COLOR is set)
+# ---------------------------------------------------------------------------------------------------------------
+if [[ -t 2 && -z "${NO_COLOR:-}" ]]; then
+  C_DIM=$'\033[2m'; C_BOLD=$'\033[1m'; C_PINK=$'\033[38;5;205m'; C_RED=$'\033[31m'; C_OFF=$'\033[0m'
+else
+  C_DIM=""; C_BOLD=""; C_PINK=""; C_RED=""; C_OFF=""
+fi
+say()  { printf '%s\n' "${C_PINK}◆${C_OFF} $*" >&2; }
+note() { printf '%s\n' "  ${C_DIM}$*${C_OFF}" >&2; }
+die()  { printf '%s\n' "${C_RED}✖ $*${C_OFF}" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------------------------------------------
+# Checks
+# ---------------------------------------------------------------------------------------------------------------
+check_machine() {
+  [[ "$(uname -s)" == "Darwin" ]] || die "flito runs on macOS with Apple silicon (this is $(uname -s))."
+  [[ "$(uname -m)" == "arm64" ]] || die "flito needs an Apple-silicon Mac (M1 or newer); this one is $(uname -m)."
+  local major
+  major="$(sw_vers -productVersion | cut -d. -f1)"
+  (( major >= 14 )) || die "flito needs macOS 14 or newer (this is $(sw_vers -productVersion))."
+  command -v git >/dev/null || die "git is missing. Install Apple's command line tools: xcode-select --install"
+  command -v curl >/dev/null || die "curl is missing."
+  xcode-select -p >/dev/null 2>&1 || die "Apple's command line tools are missing (setup compiles one package). Run: xcode-select --install"
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Install (idempotent; each step is skipped when already done)
+# ---------------------------------------------------------------------------------------------------------------
+install_pixi() {
+  if [[ -x "$PIXI" && "$("$PIXI" --version 2>/dev/null)" == "pixi $PIXI_VERSION" ]]; then return; fi
+  say "Installing pixi $PIXI_VERSION into ${FLITO_HOME/#$HOME/~}/bin"
+  mkdir -p "$FLITO_HOME/bin"
+  local url="https://github.com/prefix-dev/pixi/releases/download/v$PIXI_VERSION/pixi-aarch64-apple-darwin.tar.gz"
+  curl -fsSL --retry 3 "$url" | tar -xz -C "$FLITO_HOME/bin" pixi || die "Could not download pixi from $url"
+  chmod +x "$PIXI"
+}
+
+install_mlflito() {
+  if [[ -d "$MLFLITO_DIR/.git" ]] && [[ "$(git -C "$MLFLITO_DIR" rev-parse HEAD 2>/dev/null)" == "$MLFLITO_COMMIT" ]]; then
+    return
+  fi
+  say "Fetching Apple's ml-flito code (commit ${MLFLITO_COMMIT:0:7})"
+  rm -rf "$MLFLITO_DIR"
+  git clone --quiet --filter=blob:none "$MLFLITO_REPO" "$MLFLITO_DIR"
+  git -C "$MLFLITO_DIR" -c advice.detachedHead=false checkout --quiet "$MLFLITO_COMMIT"
+  git -C "$MLFLITO_DIR" submodule --quiet update --init --recursive --depth 1
+}
+
+install_env() {
+  [[ -f "$STAMP" ]] && return
+  say "Building the Python environment (about 10 minutes, once)"
+  note "Python 3.11, PyTorch, MLX and friends, pinned by ml-flito's pixi.lock"
+  (cd "$MLFLITO_DIR" && "$PIXI" install -e infer --locked) || die "pixi install failed (see above)."
+  (cd "$MLFLITO_DIR" && "$PIXI" run --as-is -e infer post-install) || die "ml-flito's post-install step failed (see above)."
+  touch "$STAMP"
+}
+
+ensure_installed() {
+  check_machine
+  local fresh=0
+  [[ -f "$STAMP" ]] || fresh=1
+  if (( fresh )); then
+    say "${C_BOLD}First run: setting things up in ${FLITO_HOME/#$HOME/~}${C_OFF}"
+    note "About 15-20 minutes and ~10 GB on disk, once. Later runs start in about a minute."
+  fi
+  install_pixi
+  install_mlflito
+  install_env
+  (( fresh )) && say "Setup finished."
+  return 0
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Run the Python CLI inside the environment
+# ---------------------------------------------------------------------------------------------------------------
+run_python() {
+  # Everything the model downloads lives in .flito/cache, so uninstalling is one `rm -rf`.
+  export TORCH_HOME="$FLITO_HOME/cache/torch"
+  export HF_HOME="${FLITO_HF_HOME:-$FLITO_HOME/cache/huggingface}"
+  export U2NET_HOME="$FLITO_HOME/cache/u2net"
+  export MPLCONFIGDIR="$FLITO_HOME/cache/matplotlib"
+  # Lets PyTorch use all unified memory: without it a 16-18 GB Mac runs out of GPU memory.
+  export PYTORCH_MPS_HIGH_WATERMARK_RATIO="${PYTORCH_MPS_HIGH_WATERMARK_RATIO:-0.0}"
+  # The mesh decoder uses a few ops the Mac GPU lacks; run those on the CPU (must be set before torch loads).
+  export PYTORCH_ENABLE_MPS_FALLBACK=1
+  export PYTHONWARNINGS="${PYTHONWARNINGS:-ignore}"
+  export FLITO_MLFLITO_DIR="$MLFLITO_DIR"
+  export FLITO_CALLER_CWD="$PWD"
+  exec "$PIXI" run --manifest-path "$MLFLITO_DIR/pyproject.toml" --as-is -e infer \
+    python -u "$REPO_DIR/src/flito_cli.py" "$@"
+}
+
+usage_short() {
+  cat >&2 <<EOF
+Usage: ./flito IMAGE [-o OUT.glb] [--fast | --best] [--splat] [...]
+       ./flito setup | doctor | uninstall | --help
+EOF
+}
+
+case "${1:-}" in
+  "" )
+    usage_short; exit 2 ;;
+  setup )
+    ensure_installed
+    say "Ready. Try: ./flito examples/chick.jpg" ;;
+  doctor )
+    check_machine
+    say "macOS $(sw_vers -productVersion) on $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB memory"
+    (( $(sysctl -n hw.memsize) / 1073741824 >= 16 )) || note "Under 16 GB: use --fast and close other apps."
+    [[ -x "$PIXI" ]] && say "pixi: $("$PIXI" --version)" || note "pixi: not installed yet (./flito setup)"
+    [[ -f "$STAMP" ]] && say "environment: ready" || note "environment: not built yet (./flito setup)"
+    [[ -d "$FLITO_HOME" ]] && say "disk used: $(du -sh "$FLITO_HOME" 2>/dev/null | cut -f1) in ${FLITO_HOME/#$HOME/~}"
+    say "free disk: $(df -h "$REPO_DIR" | awk 'NR==2{print $4}')" ;;
+  uninstall )
+    if [[ -d "$FLITO_HOME" ]]; then
+      say "Removing ${FLITO_HOME/#$HOME/~} ($(du -sh "$FLITO_HOME" | cut -f1))"
+      rm -rf "$FLITO_HOME"
+    fi
+    say "Done. Nothing else was installed." ;;
+  -h | --help | --version | -V )
+    # --help needs only the standard library, so it works before setup too
+    if command -v python3 >/dev/null; then exec python3 "$REPO_DIR/src/flito_cli.py" "$@"; fi
+    usage_short ;;
+  * )
+    ensure_installed
+    run_python "$@" ;;
+esac

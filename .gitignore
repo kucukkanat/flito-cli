@@ -1,0 +1,10 @@
+.flito/
+.DS_Store
+__pycache__/
+*.pyc
+node_modules/
+examples/*.glb
+examples/*.spz
+.raw/
+tools/node_modules/
+tools/package*.json
