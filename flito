@@ -104,15 +104,35 @@ run_python() {
   export HF_HOME="${FLITO_HF_HOME:-$FLITO_HOME/cache/huggingface}"
   export U2NET_HOME="$FLITO_HOME/cache/u2net"
   export MPLCONFIGDIR="$FLITO_HOME/cache/matplotlib"
-  # Lets PyTorch use all unified memory: without it a 16-18 GB Mac runs out of GPU memory.
-  export PYTORCH_MPS_HIGH_WATERMARK_RATIO="${PYTORCH_MPS_HIGH_WATERMARK_RATIO:-0.0}"
+  # Hard cap on PyTorch's GPU memory: exactly what macOS recommends for the GPU (~13 GB on an 18 GB Mac;
+  # PyTorch's own default is 1.7x that).
+  # GPU memory is locked in RAM on Apple silicon: never lift this cap (a ratio of 0.0 means "no limit" and can
+  # starve macOS into a kernel panic). Over the cap, flito stops with an out-of-memory message instead.
+  export PYTORCH_MPS_HIGH_WATERMARK_RATIO="${PYTORCH_MPS_HIGH_WATERMARK_RATIO:-1.0}"
+  export PYTORCH_MPS_LOW_WATERMARK_RATIO="${PYTORCH_MPS_LOW_WATERMARK_RATIO:-0.8}"
   # The mesh decoder uses a few ops the Mac GPU lacks; run those on the CPU (must be set before torch loads).
   export PYTORCH_ENABLE_MPS_FALLBACK=1
   export PYTHONWARNINGS="${PYTHONWARNINGS:-ignore}"
   export FLITO_MLFLITO_DIR="$MLFLITO_DIR"
   export FLITO_CALLER_CWD="$PWD"
-  exec "$PIXI" run --manifest-path "$MLFLITO_DIR/pyproject.toml" --as-is -e infer \
+  "$PIXI" run --manifest-path "$MLFLITO_DIR/pyproject.toml" --as-is -e infer \
     python -u "$REPO_DIR/src/flito_cli.py" "$@"
+}
+
+# One run at a time: each run loads the whole model, and two at once don't fit in memory.
+take_lock() {
+  LOCK_DIR="$FLITO_HOME/run.lock"
+  local lock="$LOCK_DIR"
+  mkdir -p "$FLITO_HOME"
+  if ! mkdir "$lock" 2>/dev/null; then
+    local pid; pid="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      die "Another flito run is in progress (pid $pid). Wait for it to finish: two at once don't fit in memory."
+    fi
+    rm -rf "$lock"; mkdir "$lock"   # stale lock from a run that was killed
+  fi
+  echo $$ > "$lock/pid"   # exec keeps this pid for the Python process
+  trap 'rm -rf "$LOCK_DIR"' EXIT
 }
 
 usage_short() {
@@ -148,5 +168,6 @@ case "${1:-}" in
     usage_short ;;
   * )
     ensure_installed
+    take_lock
     run_python "$@" ;;
 esac

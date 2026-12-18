@@ -137,7 +137,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("-q", "--quiet", action="store_true", help="no progress output")
     p.add_argument("-v", "--verbose", action="store_true", help="show the model's own logs")
     p.add_argument("-f", "--force", action="store_true", help="overwrite an existing output file")
+    p.add_argument("--skip-memory-check", action="store_true",
+                   help="start even when little memory is free (the safety stop during the run stays on)")
     p.add_argument("-V", "--version", action="version", version=f"flito {__version__}")
+    p.add_argument("--_stage", choices=["generate", "mesh"], help=argparse.SUPPRESS)
+    p.add_argument("--_work", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     args.quality = args.quality or "default"
     if args.raw:
@@ -150,9 +154,146 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def run(args: argparse.Namespace) -> dict:
-    out = Out(args.quiet, args.json)
+# ---------------------------------------------------------------------------------------------------------------
+# Memory safety
+#
+# On Apple silicon the GPU's memory is locked in RAM: macOS can't swap it out. If PyTorch and MLX together hold
+# too much of it, macOS can't even run its own watchdog and the Mac kernel-panics and reboots. So flito caps both
+# libraries, checks free memory before it starts, and watches it while it runs, stopping itself cleanly first.
+# ---------------------------------------------------------------------------------------------------------------
 
+STOP_BELOW_PERCENT = int(os.environ.get("FLITO_STOP_BELOW_PERCENT", 10))  # macOS's "memory free" level to stop at
+LOWEST_FREE = {"percent": None}
+STAGE = {"name": "starting"}
+LOWEST_BY_STEP: dict[str, int] = {}
+MIN_FREE_GB_TO_START = 7.0
+
+
+def _sysctl_int(name: str) -> int | None:
+    import ctypes
+    import ctypes.util
+
+    libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+    for ctype in (ctypes.c_uint64, ctypes.c_uint32):
+        value = ctype(0)
+        size = ctypes.c_size_t(ctypes.sizeof(value))
+        if libc.sysctlbyname(name.encode(), ctypes.byref(value), ctypes.byref(size), None, 0) == 0:
+            return int(value.value)
+    return None
+
+
+def total_memory_bytes() -> int:
+    return _sysctl_int("hw.memsize") or 16 * 2**30
+
+
+def free_memory_percent() -> int | None:
+    """macOS's own estimate of free memory, 0-100 (what Activity Monitor's memory pressure is based on)."""
+    return _sysctl_int("kern.memorystatus_level")
+
+
+def check_memory_before_start(skip: bool) -> None:
+    level = free_memory_percent()
+    if level is None or skip:
+        return
+    free_gb = total_memory_bytes() * level / 100 / 2**30
+    if free_gb < MIN_FREE_GB_TO_START:
+        fail(f"Only about {free_gb:.0f} GB of memory is free; flito needs about {MIN_FREE_GB_TO_START:.0f} GB.",
+             "Close other apps (browsers above all) and try again, or pass --skip-memory-check.")
+
+
+def start_memory_guard() -> None:
+    """A thread that ends the run before memory runs out, rather than let macOS freeze."""
+    import threading
+
+    def watch() -> None:
+        while True:
+            level = free_memory_percent()
+            if level is not None and (LOWEST_FREE["percent"] is None or level < LOWEST_FREE["percent"]):
+                LOWEST_FREE["percent"] = level
+            if level is not None and level < LOWEST_BY_STEP.get(STAGE["name"], 101):
+                LOWEST_BY_STEP[STAGE["name"]] = level
+            if level is not None and level <= STOP_BELOW_PERCENT:
+                sys.__stderr__.write(
+                    f"\n{RED}✖ Stopped: memory nearly full ({level}% free, during {STAGE['name']}). "
+                    f"Stopping before macOS freezes.{OFF}\n"
+                    f"  {DIM}Close other apps, or try --fast.{OFF}\n")
+                sys.__stderr__.flush()
+                os._exit(75)
+            time.sleep(0.25)
+
+    threading.Thread(target=watch, name="flito-memory-guard", daemon=True).start()
+
+
+def limit_mlx_memory() -> None:
+    """MLX keeps freed buffers in a cache that can grow to gigabytes; keep it small, and cap what MLX may hold."""
+    try:
+        import mlx.core as mx
+    except ImportError:
+        return
+    total = total_memory_bytes()
+    mx.set_cache_limit(512 * 2**20)
+    if os.environ.get("FLITO_MLX_LIMIT", "1") != "0":
+        mx.set_memory_limit(int(total * 0.55))
+
+
+def release_memory() -> None:
+    """Hand cached GPU buffers back between stages."""
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+
+        torch.mps.empty_cache()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import mlx.core as mx
+
+        mx.clear_cache()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def offload_unused_denoisers(slot) -> None:
+    """On a Mac, sampling runs on MLX, from a half-precision MLX copy of the denoiser that is built from one set of the
+    PyTorch weights on first use: the averaged (EMA) weights, or for some modes the live ones. The PyTorch model keeps
+    both sets in full precision: free the set that is never used ("meta" holds no data) and keep the other on the CPU
+    only until the MLX copy is built."""
+    if getattr(slot.device, "type", None) != "mps":
+        return
+    model = getattr(slot.model, "_orig_mod", slot.model)
+    mode = slot.default_inference_mode
+    if mode == "meanflow_noema":
+        use_ema = False
+    elif mode == "flow_matching":
+        use_ema = (slot.sampling_recipe or {}).get("use_ema")
+        use_ema = True if use_ema is None else bool(use_ema)
+    else:
+        use_ema = True
+    needed, unused = ("velocity_estimator_ema", "velocity_estimator") if use_ema else \
+        ("velocity_estimator", "velocity_estimator_ema")
+    if getattr(model, unused, None) is not None:
+        getattr(model, unused).to("meta")
+    if getattr(model, needed, None) is not None:
+        getattr(model, needed).to("cpu")
+    release_memory()
+
+    # Once MLX has built its copy, the PyTorch one isn't read again in this process: free it too.
+    build = getattr(model, "_get_or_build_mlx_model", None)
+    if build is not None:
+        def build_then_free(*a, **kw):
+            mlx_model = build(*a, **kw)
+            source = getattr(model, needed, None)
+            if source is not None:
+                source.to("meta")
+            release_memory()
+            return mlx_model
+
+        model._get_or_build_mlx_model = build_then_free
+
+
+def resolve_paths(args: argparse.Namespace) -> tuple[str, str, str | None]:
     image_path = os.path.abspath(os.path.expanduser(args.image))
     if not os.path.isfile(image_path):
         fail(f"No such file: {args.image}")
@@ -161,45 +302,88 @@ def run(args: argparse.Namespace) -> dict:
     )
     if not glb_path.lower().endswith(".glb"):
         fail("The output must end in .glb", f"got {args.output}")
+    spz_path = os.path.splitext(glb_path)[0] + ".spz" if args.splat else None
+    return image_path, glb_path, spz_path
+
+
+def run(args: argparse.Namespace) -> dict:
+    """The orchestrator. It never imports PyTorch: it runs generation and the mesh in two child processes, one after
+    the other, so the mesh starts with all of the GPU's memory back (a process's GPU memory is only really returned
+    to macOS when it exits)."""
+    import subprocess
+
+    out = Out(args.quiet, args.json)
+    image_path, glb_path, spz_path = resolve_paths(args)
     if os.path.exists(glb_path) and not args.force:
         fail(f"{os.path.relpath(glb_path)} already exists", "pass -f to overwrite, or -o to pick another name")
-    spz_path = os.path.splitext(glb_path)[0] + ".spz" if args.splat else None
     os.makedirs(os.path.dirname(glb_path), exist_ok=True)
-
     mlflito = os.environ.get("FLITO_MLFLITO_DIR")
     if not mlflito or not os.path.isdir(mlflito):
         fail("Run flito through ./flito, which sets up its environment.")
+    check_memory_before_start(args.skip_memory_check)
 
-    ckpt_name, ckpt_desc = QUALITIES[args.quality]
-    timings: dict[str, float] = {}
-
-    # ---- load -----------------------------------------------------------------------------------------------
-    out.step(f"Loading {BOLD}{ckpt_desc}{OFF}")
-    out.status("starting PyTorch and MLX (the first run also downloads the weights, a few GB)")
-    t = time.time()
     work = tempfile.mkdtemp(prefix="flito-")
+    try:
+        for stage in ("generate", "mesh"):
+            code = subprocess.call([sys.executable, "-u", os.path.abspath(__file__), *sys.argv[1:],
+                                    "--_stage", stage, "--_work", work])
+            if code != 0:
+                sys.exit(code)  # the stage has already said what went wrong
+        state = {}
+        for stage in ("generate", "mesh"):
+            with open(os.path.join(work, f"{stage}.json")) as f:
+                state[stage] = json.load(f)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    total = time.time() - out.t0
+    timings = {**state["generate"]["seconds"], **state["mesh"]["seconds"], "total": total}
+    lowest = [s["lowest_free_memory_percent"] for s in state.values() if s.get("lowest_free_memory_percent") is not None]
+    result = {
+        "glb": glb_path,
+        "spz": spz_path,
+        "quality": args.quality,
+        "model": QUALITIES[args.quality][0],
+        "faces": state["mesh"]["faces"],
+        "glb_bytes": os.path.getsize(glb_path),
+        "seconds": {k: round(v, 1) for k, v in timings.items()},
+        "lowest_free_memory_percent": min(lowest) if lowest else None,
+        "lowest_free_memory_percent_by_stage": {k: v.get("lowest_free_memory_percent") for k, v in state.items()},
+    }
+    if not args.quiet and not args.json:
+        size = result["glb_bytes"] / 1e6
+        print(f"\n{PINK}◆{OFF} {BOLD}{shorten(glb_path)}{OFF}  {DIM}{size:.1f} MB · {total:.0f}s{OFF}", file=sys.stderr)
+        if spz_path:
+            print(f"  {DIM}+ {shorten(spz_path)}{OFF}", file=sys.stderr)
+        print(f"  {DIM}open it: open -a Preview {shorten(glb_path)}   (or drop it on gltf-viewer.donmccurdy.com){OFF}",
+              file=sys.stderr)
+    return result
+
+
+def import_demo(args: argparse.Namespace):
+    """Import the FLiTo demo (in a stage's process), pointed at the stage's work folder."""
+    mlflito = os.environ["FLITO_MLFLITO_DIR"]
     os.chdir(mlflito)  # the demo keeps checkpoints under ./artifacts/checkpoints
     sys.path.insert(0, os.path.join(mlflito, "demos", "flito"))
     sys.argv = ["flito"]
     with hushed(args.verbose):
-        import numpy as np
-        import torch
-        from PIL import Image
-
         import fastapi_flito_demo as demo
-        import model_menu
 
-        demo.RESULTS_DIR = os.path.join(work, "results")
-        demo.ASSETS_DIR = os.path.join(work, "assets")
-        os.makedirs(demo.RESULTS_DIR, exist_ok=True)
-        os.makedirs(demo.ASSETS_DIR, exist_ok=True)
+        limit_mlx_memory()
+    demo.RESULTS_DIR = os.path.join(args._work, "results")
+    demo.ASSETS_DIR = os.path.join(args._work, "assets")
+    os.makedirs(demo.RESULTS_DIR, exist_ok=True)
+    os.makedirs(demo.ASSETS_DIR, exist_ok=True)
+    return demo
 
-        device = demo._auto_device()
-        if device.type == "cpu":
-            fail("No Apple GPU found (PyTorch MPS is unavailable).", "flito needs an Apple-silicon Mac.")
-        slot = demo.load_model_slot(
+
+def load_slot(args: argparse.Namespace, demo, device):
+    import model_menu
+
+    with hushed(args.verbose):
+        return demo.load_model_slot(
             model_id="a",
-            checkpoint_url=model_menu.resolve_checkpoint(ckpt_name),
+            checkpoint_url=model_menu.resolve_checkpoint(QUALITIES[args.quality][0]),
             device=device,
             gs_decoder_backend_arg="auto",
             dino_backend_arg="auto",
@@ -207,19 +391,114 @@ def run(args: argparse.Namespace) -> dict:
             multi_sampler=None,
             name=None,
         )
-        demo.model_slots["a"] = slot
-        demo.setup_sdf_mesh(
-            argparse.Namespace(
-                sdf_mesh="auto",
-                voxel_decoder_checkpoint_url=demo.FINETUNED_VOXEL_DECODER_URL,
-                sdf_mesh_conv_backend="auto",
-                sdf_mesh_flexicubes_device=None,
-            )
-        )
+
+
+def chunked_sparse_convs() -> None:
+    """The mesh decoder's sparse convolutions, when Metal FlexGEMM isn't installed, run in PyTorch over every active
+    voxel at once: at the final 256^3 grid that is millions of rows, and each of the 27 kernel offsets makes several
+    full-size temporaries, about 13 GB in all. The same sums, a block of output rows at a time, need a few hundred MB."""
+    import torch
+    from lito.models import sparse_mesh_head
+
+    def conv(feats, coords, weight, bias):
+        co, k = weight.shape[0], weight.shape[1]
+        r = k // 2
+        c = coords.long()
+        span = int(c[:, 1:].max()) + 2 * r + 2
+        shift = c[:, 1:] + r + 1
+
+        def key(b, xyz):
+            return ((b * span + xyz[:, 0]) * span + xyz[:, 1]) * span + xyz[:, 2]
+
+        keys = key(c[:, 0], shift)
+        order = torch.argsort(keys)
+        sorted_keys = keys[order]
+        del keys
+        n = len(feats)
+        out = torch.zeros(n, co, dtype=feats.dtype, device=feats.device)
+        rows = max(4096, (64 * 2**20) // (4 * max(co, feats.shape[1])))  # ~64 MB per temporary
+        offsets = [torch.tensor([kx - r, ky - r, kz - r], device=c.device)
+                   for kx in range(k) for ky in range(k) for kz in range(k)]
+        for i in range(0, n, rows):
+            j = min(n, i + rows)
+            b_i, s_i = c[i:j, 0], shift[i:j]
+            acc = torch.zeros(j - i, co, dtype=feats.dtype, device=feats.device)
+            for idx, off in enumerate(offsets):
+                kx, ky, kz = idx // (k * k), (idx // k) % k, idx % k
+                query = key(b_i, s_i + off)
+                pos = torch.clamp(torch.searchsorted(sorted_keys, query), max=n - 1)
+                found = sorted_keys[pos] == query
+                acc[found] += feats[order[pos[found]]] @ weight[:, kx, ky, kz, :].t()
+            out[i:j] = acc
+        return out if bias is None else out + bias
+
+    sparse_mesh_head.submanifold_conv3d_reference = conv
+
+
+def chunked_attention() -> None:
+    """In the mesh decoder, ~15k occupied cells attend to all of the shape tokens at once; on a Mac's GPU PyTorch
+    materializes that whole attention matrix (over 10 GB). Each query row's attention is independent of the others,
+    so the same attention, a block of query rows at a time, gives the same result in a few hundred MB."""
+    import math
+
+    import torch
+
+    original = torch.nn.functional.scaled_dot_product_attention
+    budget = 256 * 2**20  # bytes of attention weights (as float32) per block
+
+    def sdpa(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None, **kwargs):
+        rows, keys = query.shape[-2], key.shape[-2]
+        heads = math.prod(query.shape[:-2])
+        block = max(1, budget // (4 * keys * max(1, heads)))
+        if is_causal or rows <= block:
+            return original(query, key, value, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=is_causal,
+                            scale=scale, **kwargs)
+        outs = []
+        for i in range(0, rows, block):
+            mask = attn_mask
+            if mask is not None and mask.dim() >= 2 and mask.shape[-2] != 1:
+                mask = mask[..., i:i + block, :]
+            outs.append(original(query[..., i:i + block, :], key, value, attn_mask=mask, dropout_p=dropout_p,
+                                 scale=scale, **kwargs))
+        return torch.cat(outs, dim=-2)
+
+    torch.nn.functional.scaled_dot_product_attention = sdpa
+
+
+def write_state(args: argparse.Namespace, stage: str, **state) -> None:
+    with open(os.path.join(args._work, f"{stage}.json"), "w") as f:
+        json.dump({**state, "lowest_free_memory_percent": LOWEST_FREE["percent"],
+                   "lowest_free_memory_percent_by_step": LOWEST_BY_STEP}, f)
+
+
+def stage_generate(args: argparse.Namespace) -> None:
+    out = Out(args.quiet, args.json)
+    image_path, _, spz_path = resolve_paths(args)
+    ckpt_desc = QUALITIES[args.quality][1]
+    timings: dict[str, float] = {}
+    start_memory_guard()
+
+    # ---- load -----------------------------------------------------------------------------------------------
+    STAGE["name"] = "loading the model"
+    out.step(f"Loading {BOLD}{ckpt_desc}{OFF}")
+    out.status("starting PyTorch and MLX (the first run also downloads the weights, a few GB)")
+    t = time.time()
+    demo = import_demo(args)
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    device = demo._auto_device()
+    if device.type == "cpu":
+        fail("No Apple GPU found (PyTorch MPS is unavailable).", "flito needs an Apple-silicon Mac.")
+    slot = load_slot(args, demo, device)
+    demo.model_slots["a"] = slot
+    offload_unused_denoisers(slot)
     timings["load"] = time.time() - t
     out.done(f"model ready in {timings['load']:.0f}s")
 
     # ---- preprocess -----------------------------------------------------------------------------------------
+    STAGE["name"] = "preparing the picture"
     out.step("Preparing the picture")
     t = time.time()
     try:
@@ -237,10 +516,13 @@ def run(args: argparse.Namespace) -> dict:
             pil, img_resolutions=[slot.cond_px], crop=True, remove_bg=remove_bg, keep_optical_axis=True
         )
     cond_rgba = by_px[slot.cond_px]["rgba"]
+    demo._rembg_session = None  # the background remover holds GPU memory the generator needs
+    release_memory()
     timings["prepare"] = time.time() - t
     out.done(f"{'background removed' if remove_bg else 'picture ready'} in {timings['prepare']:.1f}s")
 
     # ---- generate -------------------------------------------------------------------------------------------
+    STAGE["name"] = "generating"
     out.step(f"Generating 3D ({slot.default_sampling_steps} step{'s' if slot.default_sampling_steps != 1 else ''})")
     t = time.time()
     result_id = None
@@ -269,13 +551,91 @@ def run(args: argparse.Namespace) -> dict:
                 break  # the PLY is written; nothing else comes
     if result_id is None:
         fail("Generation ended without a result (run with -v to see the model's logs).")
+    torch.save(demo.stored_result(result_id), os.path.join(args._work, "tokens.pt"))
     timings["generate"] = time.time() - t
     out.done(f"3D generated in {timings['generate']:.0f}s")
+    write_state(args, "generate", seconds=timings)
 
-    # ---- mesh -----------------------------------------------------------------------------------------------
+
+def stage_mesh(args: argparse.Namespace) -> None:
+    out = Out(args.quiet, args.json)
+    _, glb_path, _ = resolve_paths(args)
+    timings: dict[str, float] = {}
+    start_memory_guard()
+
+    STAGE["name"] = "loading the mesh decoder"
     out.step("Building the mesh")
+    out.status("loading the tokenizer and mesh decoder")
+    t = time.time()
+    demo = import_demo(args)
+    import torch
+
+    gpu = demo._auto_device()
+    chunked_sparse_convs()
+    chunked_attention()
+
+    # PyTorch keeps freed GPU blocks cached for reuse, and they still count against macOS: hand them back whenever
+    # more than 1.5 GB sits idle.
+    def trim_cache(module, inputs, output):
+        if torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory() > 1.5 * 2**30:
+            torch.mps.empty_cache()
+
+    torch.nn.modules.module.register_module_forward_hook(trim_cache)
+    if os.environ.get("FLITO_PROFILE_MEMORY"):
+        last = {"gb": 0.0}
+
+        def hook(module, inputs, output):
+            gb = torch.mps.driver_allocated_memory() / 2**30
+            if abs(gb - last["gb"]) > 0.25:
+                sys.__stderr__.write(f"[mem] {type(module).__name__:28s} driver {gb:5.1f} GB  "
+                                     f"alloc {torch.mps.current_allocated_memory() / 2**30:5.1f} GB  "
+                                     f"free {free_memory_percent()}%\n")
+                last["gb"] = gb
+
+        torch.nn.modules.module.register_module_forward_hook(hook)
+
+        def pre(module, inputs):
+            shapes = [tuple(x.shape) for x in inputs if hasattr(x, "shape")][:3]
+            if type(module).__name__ not in ("Linear", "LayerNorm", "SiLU", "GELU", "Dropout", "Identity", "RMSNorm"):
+                sys.__stderr__.write(f"[pre] {type(module).__name__:28s} {shapes} free {free_memory_percent()}%\n")
+
+        torch.nn.modules.module.register_module_forward_pre_hook(pre)
+    # The checkpoint holds the whole generator; the mesh only needs its tokenizer. Load it all on the CPU, drop the
+    # rest (to "meta", which holds no data), and put only the tokenizer on the GPU.
+    slot = load_slot(args, demo, torch.device("cpu"))
+    model = getattr(slot.model, "_orig_mod", slot.model)
+    st_model = slot.st_model
+    for name, child in model.named_children():
+        if child is not st_model:
+            child.to("meta")
+    st_model.to(gpu)
+    slot.device = gpu
+    slot.gs_decoder_backend = demo._resolve_gs_decoder_backend("auto", gpu)
+    demo.model_slots["a"] = slot
+    release_memory()
+
+    tokens = torch.load(os.path.join(args._work, "tokens.pt"), map_location="cpu")
+    result_id = "flito"
+    with demo.mesh_tokens["lock"]:
+        demo.mesh_tokens["results"][result_id] = tokens
+    with hushed(args.verbose):
+        demo.setup_sdf_mesh(
+            argparse.Namespace(
+                sdf_mesh="auto",
+                voxel_decoder_checkpoint_url=demo.FINETUNED_VOXEL_DECODER_URL,
+                sdf_mesh_conv_backend="auto",
+                sdf_mesh_flexicubes_device=None,
+            )
+        )
+    timings["mesh_load"] = time.time() - t
+    if args.verbose:
+        sys.stderr.write(f"{DIM}GPU before the mesh: PyTorch {torch.mps.current_allocated_memory() / 2**30:.1f} GB "
+                         f"(driver {torch.mps.driver_allocated_memory() / 2**30:.1f} GB), "
+                         f"free {free_memory_percent()}%{OFF}\n")
+
     t = time.time()
     stats = {}
+    raw_glb = None
     with hushed(args.verbose):
         for u in demo.decode_sdf_mesh_with_progress(
             result_id=result_id, model_id="a", cells=args.cells,
@@ -283,6 +643,10 @@ def run(args: argparse.Namespace) -> dict:
         ):
             kind = u.get("type")
             if kind == "progress" and u.get("progress") == 0:
+                STAGE["name"] = f"mesh: {u.get('step', 'decoding')}"
+                if args.verbose:
+                    sys.__stderr__.write(f"{DIM}[{STAGE['name']}] free {free_memory_percent()}%, "
+                                         f"lowest so far {LOWEST_FREE['percent']}%{OFF}\n")
                 with contextlib.redirect_stderr(sys.__stderr__):
                     out.status(f"{u.get('step', 'decoding')}…")
             elif kind == "error":
@@ -290,13 +654,17 @@ def run(args: argparse.Namespace) -> dict:
             elif kind == "complete":
                 raw_glb = os.path.join(demo.ASSETS_DIR, u["glb_filename"])
                 stats = u.get("stats", {})
-    if not stats:
+    if not stats or raw_glb is None:
         fail("The mesh step ended without a file (run with -v to see the model's logs).")
     timings["mesh"] = time.time() - t
     out.done(f"mesh built in {timings['mesh']:.0f}s ({stats.get('num_faces', 0):,} faces)")
 
     faces = stats.get("num_faces")
     if args.smooth or (args.faces and (faces or 0) > args.faces):
+        STAGE["name"] = "cleaning up the mesh"
+        demo.model_slots.clear()
+        del slot, model, st_model
+        release_memory()
         out.step("Cleaning up the mesh")
         out.status(f"smoothing ({args.smooth} iterations) and simplifying to ~{args.faces:,} faces")
         t = time.time()
@@ -305,26 +673,7 @@ def run(args: argparse.Namespace) -> dict:
         out.done(f"{faces:,} faces in {timings['cleanup']:.0f}s")
     else:
         shutil.copyfile(raw_glb, glb_path)
-
-    shutil.rmtree(work, ignore_errors=True)
-    total = time.time() - out.t0
-    result = {
-        "glb": glb_path,
-        "spz": spz_path,
-        "quality": args.quality,
-        "model": ckpt_name,
-        "faces": faces,
-        "glb_bytes": os.path.getsize(glb_path),
-        "seconds": {k: round(v, 1) for k, v in {**timings, "total": total}.items()},
-    }
-    if not args.quiet and not args.json:
-        size = result["glb_bytes"] / 1e6
-        print(f"\n{PINK}◆{OFF} {BOLD}{shorten(glb_path)}{OFF}  {DIM}{size:.1f} MB · {total:.0f}s{OFF}", file=sys.stderr)
-        if spz_path:
-            print(f"  {DIM}+ {shorten(spz_path)}{OFF}", file=sys.stderr)
-        print(f"  {DIM}open it: open -a Preview {shorten(glb_path)}   (or drop it on gltf-viewer.donmccurdy.com){OFF}",
-              file=sys.stderr)
-    return result
+    write_state(args, "mesh", seconds=timings, faces=faces)
 
 
 def read_glb(path: str):
@@ -406,6 +755,12 @@ def shorten(path: str) -> str:
 def main() -> None:
     args = parse_args(sys.argv[1:])
     try:
+        if args._stage == "generate":
+            stage_generate(args)
+            return
+        if args._stage == "mesh":
+            stage_mesh(args)
+            return
         result = run(args)
     except KeyboardInterrupt:
         fail("Stopped.", code=130)
@@ -413,6 +768,8 @@ def main() -> None:
         fail("Out of memory.", "Close other apps, or try --fast.")
     except RuntimeError as e:
         if "out of memory" in str(e).lower():
+            if args.verbose:
+                sys.stderr.write(f"{DIM}{e}{OFF}\n")
             fail("The GPU ran out of memory.", memory_hint(str(e)))
         raise
     if args.json:

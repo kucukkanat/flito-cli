@@ -30,7 +30,7 @@ Python or Homebrew for you to manage, nothing installed system-wide, and no serv
 | <img src="docs/showcase/chick.jpg" width="170" alt="Bucket-hat chick: input picture"> | <img src="docs/showcase/chest.jpg" width="170" alt="Treasure chest: input picture"> | <img src="docs/showcase/spellbook.jpg" width="170" alt="Arcane spellbook: input picture"> | <img src="docs/showcase/dragon.jpg" width="170" alt="Big-eyed dragon: input picture"> |
 | <img src="docs/showcase/chick-3d.png" width="170" alt="Bucket-hat chick: generated 3D model"> | <img src="docs/showcase/chest-3d.png" width="170" alt="Treasure chest: generated 3D model"> | <img src="docs/showcase/spellbook-3d.png" width="170" alt="Arcane spellbook: generated 3D model"> | <img src="docs/showcase/dragon-3d.png" width="170" alt="Big-eyed dragon: generated 3D model"> |
 
-<p align="center"><sub>Top: the one picture that went in. Bottom: the generated model, at default settings, about 3.5 minutes each on an M3 Pro.
+<p align="center"><sub>Top: the one picture that went in. Bottom: the generated model, at default settings, about 2.5 minutes each on an M3 Pro.
 <a href="https://kucukkanat.github.io/flito-cli/#gallery">Spin them in 3D on the website.</a> Pictures CC BY 4.0, see <a href="CREDITS.md">CREDITS.md</a>.</sub></p>
 <!-- GALLERY:END -->
 
@@ -102,6 +102,7 @@ What the output looks like:
 | `--keep-background` | Don't remove the background. A transparent PNG skips removal automatically. |
 | `--json` | Print the result (paths, face count, timings) as JSON on stdout; progress is hidden. |
 | `-f`, `--force` | Overwrite an existing output file. |
+| `--skip-memory-check` | Start even when less than ~7 GB is free. The safety stop during the run stays on. |
 | `-q`, `--quiet` / `-v`, `--verbose` | No progress output / show the model's own logs. |
 
 Each model is downloaded the first time you use it, about 4 GB each.
@@ -157,20 +158,40 @@ done
    `.flito/ml-flito`;
 4. builds its locked `infer` environment (Python 3.11, PyTorch, MLX…) with `pixi install --locked`.
 
-Then it runs [`src/flito_cli.py`](src/flito_cli.py) inside that environment. That script loads the model once and calls
-the same functions as Apple's web demo, without the web server:
+Then it runs [`src/flito_cli.py`](src/flito_cli.py) inside that environment. It calls the same functions as Apple's
+web demo, without the web server, in two processes one after the other (see [Memory safety](#memory-safety)):
 
-| Step | What runs | Time (M3 Pro, 18 GB) |
+| Step | What runs | Time (M3 Pro, 18 GB, default quality) |
 |---|---|---|
-| Cut out | BRIA RMBG-2.0 background removal, on the CPU | ~7 s |
-| Look + imagine | DINOv2 reads the 518×518 picture; FLiTo samples shape tokens | ~49 s |
-| Splat | LiTo decodes the tokens into 3D Gaussians (MLX) | ~27 s |
-| Mesh | LiTo's SDF decoder + FlexiCubes, coloured from the Gaussians | ~30–90 s |
-| Clean up | Taubin smoothing, then quadric simplification to ~200k triangles (Open3D) | ~20 s |
+| Load | the FLiTo checkpoint, onto the GPU | ~35 s |
+| Cut out | BRIA RMBG-2.0 background removal, on the CPU | ~22 s |
+| Look + imagine + splat | DINOv2 reads the 518×518 picture, FLiTo samples shape tokens, LiTo decodes them into 3D Gaussians (MLX) | ~30 s |
+| Mesh | a fresh process loads LiTo's tokenizer and SDF decoder, runs FlexiCubes, colours from the Gaussians | ~60 s |
+| Clean up | Taubin smoothing, then quadric simplification to ~200k triangles (Open3D) | ~5 s |
 
-Three Mac-specific settings make this work where the stock demo struggles:
-`PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0` lets PyTorch use all unified memory (without it, 18 GB Macs run out of GPU
-memory), `PYTORCH_ENABLE_MPS_FALLBACK=1` runs the few mesh operations the Mac GPU lacks on the CPU, and the demo's
+About 2.5 minutes in all.
+
+### Memory safety
+
+On Apple silicon the GPU's memory is locked in RAM, so macOS can't swap it out. If a program takes too much of it,
+macOS can't even run its own watchdog and the Mac **kernel-panics and reboots**. Early versions of flito lifted
+PyTorch's memory cap and did exactly that on an 18 GB Mac. flito now:
+
+- **caps PyTorch's GPU memory** at what macOS recommends for the GPU (about 13 GB on an 18 GB Mac) and limits MLX's
+  memory and cache; over the cap a run stops with "The GPU ran out of memory" instead of freezing the Mac;
+- **runs generation and the mesh in two separate processes**, so the mesh starts with all of the GPU's memory
+  back (PyTorch only really returns GPU memory to macOS when its process exits); the mesh process loads just the
+  tokenizer and mesh decoder;
+- **computes the mesh decoder's attention and sparse convolutions in blocks**: done all at once they need over
+  10 GB on a Mac, in blocks a few hundred MB (the same results: identical on test data);
+- **keeps unused copies of the model off the GPU** (sampling runs on MLX, so PyTorch's own copies of the denoiser
+  go to the CPU, and the background remover is freed once the picture is ready);
+- **checks free memory before starting** (about 7 GB) and **watches it during the run**, stopping itself if macOS's
+  free memory drops to 10%;
+- **runs one job at a time**: a second `./flito` started while one runs is refused, since two don't fit.
+
+Don't set `PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0`: it removes the cap, and PyTorch itself warns it "may cause system
+failure". `PYTORCH_ENABLE_MPS_FALLBACK=1` runs the few mesh operations the Mac GPU lacks on the CPU, and the demo's
 warm-up runs are skipped.
 
 The raw mesh comes out with visible stair-steps from the decoder's voxel cells and 1–2 million triangles (40–75 MB).
@@ -192,7 +213,10 @@ flito-cli/
 
 | Problem | Fix |
 |---|---|
-| `The GPU ran out of memory` | Close other apps (browsers above all) and try `--fast`. |
+| `The GPU ran out of memory` | Close other apps (browsers above all) and try `--fast`. The run stopped safely; nothing else was affected. |
+| `Only about N GB of memory is free` | Close other apps and run again. `--skip-memory-check` starts anyway; the safety stop during the run stays on. |
+| `Stopped: memory nearly full` | flito stopped itself before macOS froze. Close other apps and run again. |
+| `Another flito run is in progress` | Wait for it to finish. Two runs at once don't fit in memory. |
 | `Apple's command line tools are missing` | `xcode-select --install`, then run again. |
 | Setup stopped halfway | Run the same command again: every step resumes or is skipped once done. |
 | Something is badly broken | `./flito uninstall && ./flito setup` starts clean. |
