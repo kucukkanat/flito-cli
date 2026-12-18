@@ -176,8 +176,9 @@ footer a{color:#fff}
       <tbody>
         <tr><td><b>Setup</b></td><td>Clone, install pixi, build, start a server, open a browser</td><td><code>./flito picture.png</code>, it sets itself up</td></tr>
         <tr><td><b>Use</b></td><td>A web page, one picture at a time</td><td>One command, scriptable, JSON output</td></tr>
+        <tr><td><b>Many pictures</b></td><td>Each one by hand</td><td>One batch command; models load once, ~1 min saved per extra picture</td></tr>
         <tr><td><b>Mac memory</b></td><td>The mesh step wants 10+ GB of GPU memory at once; uncapped, an 18 GB Mac can kernel-panic</td><td>Capped, split into two processes, computed in blocks, watched while it runs</td></tr>
-        <tr><td><b>Bad tries</b></td><td>One sample; spotting a broken one is up to you</td><td>Three tries, the most consistent kept</td></tr>
+        <tr><td><b>Bad tries</b></td><td>One sample; spotting a broken one is up to you</td><td>Three tries, the most consistent kept; the third skipped when the first two agree</td></tr>
         <tr><td><b>Colour</b></td><td>Per-vertex, fine detail smudges</td><td>2048 px texture, the picture itself painted onto what it shows</td></tr>
         <tr><td><b>Detail</b></td><td>Lost when simplified</td><td>Normal map baked from the full mesh</td></tr>
         <tr><td><b>Material</b></td><td>None: viewers render it metallic and dark</td><td>Matte</td></tr>
@@ -232,7 +233,7 @@ cd flito-cli</pre></div>
       <div class="scroll"><table>
         <thead><tr><th>Flag</th><th>What it does</th></tr></thead>
         <tbody>
-          <tr><td><code>-o PATH</code></td><td>Where to write the <code>.glb</code>. Default: next to the picture.</td></tr>
+          <tr><td><code>-o PATH</code></td><td>Where to write the <code>.glb</code>. Default: next to the picture. With several pictures, a folder.</td></tr>
           <tr><td><code>--fast</code></td><td>1-step model. Quicker, a bit rougher.</td></tr>
           <tr><td><code>--best</code></td><td>The 25-step teacher model. Much slower, 10–15 minutes.</td></tr>
           <tr><td><code>--faces N</code></td><td>Simplify to about N triangles. Default 200,000; <code>0</code> keeps all.</td></tr>
@@ -251,8 +252,8 @@ cd flito-cli</pre></div>
           <tr><td><code>-q</code> / <code>-v</code></td><td>Quiet, or show the model's own logs.</td></tr>
         </tbody>
       </table></div>
-<pre><span class="c"># scripting: one model per picture</span>
-for f in pics/*.png; do ./flito "$f" --json -q; done</pre>
+<pre><span class="c"># a batch: the models load once for all of them</span>
+./flito pics/*.png -o models/ --json -q</pre>
     </div>
     <div>
       <div class="kicker">Requirements</div>

@@ -217,6 +217,13 @@ def sample_shape(gs: dict, n: int = 20000, seed: int = 0) -> np.ndarray:
     return xyz[rng.choice(len(xyz), min(n, len(xyz)), replace=False)]
 
 
+def shape_distance(a: np.ndarray, b: np.ndarray) -> float:
+    """Symmetric chamfer distance between two shape samples (mean nearest-neighbour distance, both ways)."""
+    from scipy.spatial import cKDTree
+
+    return float(cKDTree(b).query(a)[0].mean() + cKDTree(a).query(b)[0].mean())
+
+
 def pick_try(view_scores: list, shapes: list, view_margin: float = 0.02) -> tuple[int, list]:
     """Which of several generations to keep.
 
@@ -238,7 +245,7 @@ def pick_try(view_scores: list, shapes: list, view_margin: float = 0.02) -> tupl
     dist = np.zeros((n, n))
     for i in range(n):
         for j in range(i + 1, n):
-            d = trees[j].query(shapes[i])[0].mean() + trees[i].query(shapes[j])[0].mean()
+            d = trees[j].query(shapes[i])[0].mean() + trees[i].query(shapes[j])[0].mean()  # = shape_distance
             dist[i, j] = dist[j, i] = d
     total = dist.sum(axis=1)
     eligible = [i for i in range(n) if view_scores[i]["score"] >= best_view - view_margin]

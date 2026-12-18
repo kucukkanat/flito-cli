@@ -84,13 +84,13 @@ What the output looks like:
 ## Options
 
 ```text
-./flito IMAGE [-o OUT.glb] [--fast | --best] [--tries N] [--center] [--faces N] [--smooth N] [--texture SIZE] [--raw]
+./flito IMAGE... [-o OUT.glb | -o FOLDER/] [--fast | --best] [--tries N] [--center] [--faces N] [--smooth N] [--texture SIZE] [--raw]
               [--splat] [--no-color-mesh] [--keep-background] [--json] [-q | -v] [-f]
 ```
 
 | Flag | What it does |
 |---|---|
-| `-o PATH` | Where to write the `.glb` (default: next to the picture). |
+| `-o PATH` | Where to write the `.glb` (default: next to the picture). With several pictures, a folder. |
 | `--fast` | FLiTo 1-step: quicker, a bit rougher. |
 | *(default)* | FLiTo 4-step: the balance. |
 | `--best` | The LiTo teacher, 25 steps: much slower (10–15 minutes per picture on an M3 Pro). |
@@ -123,13 +123,18 @@ Each model is downloaded the first time you use it, about 4 GB each.
 
 ### Scripting
 
-Progress goes to stderr and results to stdout, and the exit code is 0 on success, so it composes:
+Give it several pictures and they run as one batch: the model and the mesh decoder load once for all of them,
+which saves about a minute per extra picture (three pictures: 471 s instead of 670 s on an M3 Pro). Memory use per
+picture is the same as a single run: all are generated, then all meshes built, then the GPU is freed and each is
+cleaned up and textured.
 
 ```bash
-for f in pictures/*.png; do
-  ./flito "$f" -o "models/$(basename "${f%.*}").glb" --json -q
-done
+./flito pictures/*.png -o models/ --json -q
 ```
+
+Progress goes to stderr and results to stdout, and the exit code is 0 on success. With one picture `--json` prints
+the object below; with several, `{"models": [...], "seconds": {...}}`. If a batch stops partway, the models already
+finished are kept and listed.
 
 ```json
 {
@@ -154,8 +159,9 @@ Mac, and what the finished file looks like.
 |---|---|---|
 | **Setup** | Clone, install pixi, build the environment, start a server, open a browser | `./flito picture.png`; the first run sets itself up inside the folder |
 | **Use** | Click through a web page, one picture at a time | One command, scriptable, `--json` output for pipelines |
+| **Many pictures** | Each one by hand | `./flito pics/*.png -o models/`: the models load once for the batch, ~1 minute saved per extra picture (three pictures: 471 s instead of 670 s) |
 | **Mac memory** | The mesh step asks for over 10 GB of GPU memory at once; on an 18 GB Mac an uncapped run can kernel-panic the machine | Capped GPU memory, generation and meshing in separate processes, attention and sparse convolutions in blocks, a free-memory watchdog, one run at a time ([details](#memory-safety)) |
-| **Bad tries** | One sample per click; a wing growing out of a head is yours to spot and rerun | Three tries, scored from the picture's own camera and against each other; the most consistent one is kept ([details](#three-tries-keep-the-best)) |
+| **Bad tries** | One sample per click; a wing growing out of a head is yours to spot and rerun | Three tries, scored from the picture's own camera and against each other; the most consistent one is kept, and when the first two already agree the third is skipped (~30 s saved) ([details](#three-tries-keep-the-best)) |
 | **Colour** | Colours on the vertices of the mesh: fine detail (runes, stitching, painted lines) smudges | A 2048 px texture baked from the Gaussians, with the input picture itself painted onto the parts it shows ([details](#textures)) |
 | **Surface detail** | Lost when the mesh is simplified | Baked into a normal map from the full-resolution mesh |
 | **Material** | None, so viewers fall back to glTF's default: fully metallic, dark and over-saturated | Matte, double-sided |
@@ -239,6 +245,11 @@ wrong (a wing growing out of the head, a broken back). flito generates three by 
   distance between their Gaussian centres). Failures are usually on the side the picture doesn't show, where the
   picture score can't see them, but they make a try unlike the others.
 
+With the default three, it stops after two when they are nearly the same shape (closer than 0.06, in a model
+about 2 units across). The third could then only be kept by matching the picture better by more than 0.02, and
+within a run the tries' picture scores differ by 0.005–0.013. Simple shapes often stop early (~30 s saved);
+detailed ones like the dragon run all three. An explicit `--tries N` always runs all N.
+
 `--tries 1` skips this (about a minute faster); `--tries 5` is more thorough. With `--best` the default is one try.
 
 ### The input picture's camera
@@ -297,6 +308,20 @@ Measured, and left out:
 - **A finer mesh grid.** The decoder's 256³ grid is part of the trained network; it can't be raised without retraining.
 - **Apple's PBR mesh path** (work in progress upstream): its surfaces came out in fragments.
 - **Other picture preparation.** flito uses the same settings as Apple's demo, which the model was tuned with.
+- **Cutting the picture out while the model loads**, in a separate process. The two slowed each other down (load
+  35 s → 57–67 s, cut-out 22 s → 29–37 s), so it saved nothing and sometimes cost a few seconds. They run one after
+  the other.
+
+What did speed it up, measured on the same three pictures (chick, dragon, a wizard drawing):
+
+| | Before | After |
+|---|---|---|
+| One picture, all three tries run | 206 s | 205 s |
+| One picture whose first two tries agree | 234 s | 202 s |
+| Three pictures | 670 s (three runs) | 471 s (one batch) |
+
+Most of a batch's saving is loading: every run spends ~35 s loading the generator and ~36 s loading the mesh
+decoder, which a batch does once. The model's own work per picture is unchanged.
 
 Everything it downloads stays in `.flito/`, including the PyTorch, Hugging Face and background-removal caches. Set
 `FLITO_HOME` to keep it somewhere else.
