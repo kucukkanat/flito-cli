@@ -1,9 +1,27 @@
 [
   {
+    "slug": "barbarian",
+    "title": "Axe-and-shield barbarian",
+    "kind": "Character",
+    "hero": true,
+    "faces": "188,000",
+    "seconds": 183,
+    "credit": {
+      "title": "Barbarian",
+      "author": "kucukkanat",
+      "author_url": "https://github.com/kucukkanat",
+      "source_url": "",
+      "license": "used with the owner’s permission",
+      "license_url": "",
+      "changes": "label painted out, turned into 3D with FLiTo, display stand cut away"
+    },
+    "orbit": "-20deg 80deg auto"
+  },
+  {
     "slug": "chick",
     "title": "Bucket-hat chick",
     "kind": "Character",
-    "hero": true,
+    "hero": false,
     "faces": "200,000",
     "seconds": 234,
     "credit": {
@@ -68,24 +86,6 @@
       "license": "CC BY 4.0",
       "license_url": "https://creativecommons.org/licenses/by/4.0/",
       "changes": "cropped, then turned into 3D with FLiTo"
-    },
-    "orbit": "-20deg 80deg auto"
-  },
-  {
-    "slug": "barbarian",
-    "title": "Axe-and-shield barbarian",
-    "kind": "Character",
-    "hero": false,
-    "faces": "188,000",
-    "seconds": 183,
-    "credit": {
-      "title": "Barbarian",
-      "author": "kucukkanat",
-      "author_url": "https://github.com/kucukkanat",
-      "source_url": "",
-      "license": "used with the owner’s permission",
-      "license_url": "",
-      "changes": "label painted out, turned into 3D with FLiTo, display stand cut away"
     },
     "orbit": "-20deg 80deg auto"
   }
