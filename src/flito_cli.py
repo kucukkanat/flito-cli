@@ -126,8 +126,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--splat", action="store_true", help="also write the Gaussian splat as .spz next to the .glb")
     p.add_argument("--faces", type=int, default=200_000, metavar="N",
                    help="simplify the mesh to about N triangles (default 200000; 0 keeps all, often 1-2 million)")
-    p.add_argument("--smooth", type=int, default=50, metavar="N",
-                   help="Taubin smoothing iterations against the decoder's stair-steps (default 50; 0 turns it off)")
+    p.add_argument("--smooth", type=int, default=10, metavar="N",
+                   help="Taubin smoothing iterations (default 10; 0 turns it off)")
     p.add_argument("--raw", action="store_true", help="the decoder's mesh as is: same as --faces 0 --smooth 0")
     p.add_argument("--no-color-mesh", action="store_true", help="geometry only, no vertex colours (a bit faster)")
     p.add_argument("--cells", choices=["finetuned", "original"], default=None,
@@ -706,7 +706,7 @@ def read_glb(path: str):
 
 def clean_mesh(src: str, dst: str, smooth: int, target_faces: int) -> int:
     """
-    Smooth away the decoder's stair-steps, then simplify, and write a GLB with vertex colours and normals.
+    Lightly smooth, then simplify, and write a GLB with vertex colours, normals and a matte material.
     Taubin smoothing keeps the volume (plain Laplacian shrinks it). It runs before the simplification: on a
     simplified mesh it can produce non-finite vertices.
     """
@@ -738,7 +738,37 @@ def clean_mesh(src: str, dst: str, smooth: int, target_faces: int) -> int:
         rgb = (np.nan_to_num(np.asarray(m.vertex_colors)) * 255).clip(0, 255).astype(np.uint8)
         mesh.visual = trimesh.visual.ColorVisuals(mesh, vertex_colors=np.c_[rgb, np.full(len(rgb), 255, np.uint8)])
     mesh.export(dst)
+    set_matte_material(dst)
     return len(mesh.faces)
+
+
+def set_matte_material(path: str) -> None:
+    """Give every primitive the decoder's own material: matte (metallic 0, roughness 0.8), double-sided, white base
+    so the vertex colours show as they are. trimesh writes vertex colours with no material, and glTF's default
+    material is fully metallic, which renders the model dark and over-saturated."""
+    import struct
+
+    with open(path, "rb") as f:
+        data = f.read()
+    magic, version, _ = struct.unpack_from("<III", data, 0)
+    json_len, json_type = struct.unpack_from("<II", data, 12)
+    doc = json.loads(data[20:20 + json_len])
+    rest = data[20 + json_len:]
+    doc["materials"] = [{
+        "name": "vertex_colour",
+        "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0,
+                                 "roughnessFactor": 0.8},
+        "doubleSided": True,
+    }]
+    for mesh in doc.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            prim["material"] = 0
+    chunk = json.dumps(doc, separators=(",", ":")).encode()
+    chunk += b" " * (-len(chunk) % 4)
+    out = struct.pack("<III", magic, version, 12 + 8 + len(chunk) + len(rest)) + \
+        struct.pack("<II", len(chunk), json_type) + chunk + rest
+    with open(path, "wb") as f:
+        f.write(out)
 
 
 def memory_hint(message: str) -> str | None:

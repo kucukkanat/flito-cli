@@ -95,8 +95,8 @@ What the output looks like:
 | *(default)* | FLiTo 4-step: the balance. |
 | `--best` | The LiTo teacher, 25 steps: much slower (10–15 minutes per picture on an M3 Pro). |
 | `--faces N` | Simplify the mesh to about N triangles (default 200,000; `0` keeps all, often 1–2 million). |
-| `--smooth N` | Taubin smoothing passes on the mesh (default 50; `0` turns it off). |
-| `--raw` | The decoder's mesh exactly as it comes out (same as `--faces 0 --smooth 0`; 40–75 MB). |
+| `--smooth N` | Light Taubin smoothing passes on the mesh (default 10; `0` turns it off). |
+| `--raw` | The decoder's mesh exactly as it comes out (same as `--faces 0 --smooth 0`; about 1 million triangles, 30–40 MB). |
 | `--splat` | Also write the Gaussian splat as `.spz` (view it with [Spark](https://sparkjs.dev) or [SuperSplat](https://superspl.at/editor)). |
 | `--no-color-mesh` | Geometry only, no vertex colours. |
 | `--keep-background` | Don't remove the background. A transparent PNG skips removal automatically. |
@@ -166,7 +166,7 @@ web demo, without the web server, in two processes one after the other (see [Mem
 | Cut out | BRIA RMBG-2.0 background removal, on the CPU | ~22 s |
 | Look + imagine + splat | DINOv2 reads the 518×518 picture, FLiTo samples shape tokens, LiTo decodes them into 3D Gaussians (MLX) | ~30 s |
 | Mesh | a fresh process loads LiTo's tokenizer and SDF decoder, runs FlexiCubes, colours from the Gaussians | ~60 s |
-| Clean up | Taubin smoothing, then quadric simplification to ~200k triangles (Open3D) | ~5 s |
+| Clean up | light Taubin smoothing, quadric simplification to ~200k triangles (Open3D), a matte material | ~5 s |
 
 About 2.5 minutes in all.
 
@@ -193,8 +193,9 @@ Don't set `PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0`: it removes the cap, and PyTorc
 failure". `PYTORCH_ENABLE_MPS_FALLBACK=1` runs the few mesh operations the Mac GPU lacks on the CPU, and the demo's
 warm-up runs are skipped.
 
-The raw mesh comes out with 1–2 million triangles (40–75 MB).
-By default flito smooths it and simplifies it to about 200,000 triangles (about 5 MB). Pass `--raw` to keep it as is.
+The raw mesh comes out with about a million triangles (30–40 MB).
+By default flito smooths it lightly and simplifies it to about 200,000 triangles (about 5 MB), which looks the same
+as the full mesh at a fifth of the size. Pass `--raw` to keep it as is.
 
 Everything it downloads stays in `.flito/`, including the PyTorch, Hugging Face and background-removal caches. Set
 `FLITO_HOME` to keep it somewhere else.
