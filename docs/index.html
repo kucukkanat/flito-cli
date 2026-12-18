@@ -123,6 +123,7 @@ footer a{color:#fff}
     <a class="brand" href="#"><img src="assets/logo.svg" alt="">Poppet</a>
     <div class="links">
       <a href="#gallery">Gallery</a>
+      <a href="#better">Why Poppet</a>
       <a href="#start">Quick start</a>
       <a href="#how">How it works</a>
       <a href="#options">Options</a>
@@ -144,7 +145,7 @@ footer a{color:#fff}
       </div>
       <div class="facts">
         <div><b>1 command</b>clone and run</div>
-        <div><b id="heroTime">~3 min</b>per model on an M3 Pro</div>
+        <div><b id="heroTime">~4 min</b>per model on an M3 Pro</div>
         <div><b>.glb</b>with a baked texture</div>
       </div>
     </div>
@@ -162,6 +163,29 @@ footer a{color:#fff}
     <h2>Each of these started as a single picture</h2>
     <p class="sub">The small picture is what went in. The model behind it is what flito wrote with its default settings (lightly smoothed, simplified to 200k faces, a 2048² baked texture), then compressed for the web. Drag to spin, scroll or pinch to zoom. The sides and backs are the model's own guesses.</p>
     <div class="gallery" id="galleryGrid"></div>
+  </div>
+</section>
+
+<section id="better" style="padding-top:20px">
+  <div class="wrap">
+    <div class="kicker">Why Poppet</div>
+    <h2>Same model, better files</h2>
+    <p class="sub">Apple's ml-flito ships the model with a web demo. Poppet runs the very same model, and rebuilds everything around it: setup, Mac safety, and the finished file.</p>
+    <div class="scroll"><table>
+      <thead><tr><th></th><th>Apple's demo</th><th>Poppet</th></tr></thead>
+      <tbody>
+        <tr><td><b>Setup</b></td><td>Clone, install pixi, build, start a server, open a browser</td><td><code>./flito picture.png</code>, it sets itself up</td></tr>
+        <tr><td><b>Use</b></td><td>A web page, one picture at a time</td><td>One command, scriptable, JSON output</td></tr>
+        <tr><td><b>Mac memory</b></td><td>The mesh step wants 10+ GB of GPU memory at once; uncapped, an 18 GB Mac can kernel-panic</td><td>Capped, split into two processes, computed in blocks, watched while it runs</td></tr>
+        <tr><td><b>Bad tries</b></td><td>One sample; spotting a broken one is up to you</td><td>Three tries, the most consistent kept</td></tr>
+        <tr><td><b>Colour</b></td><td>Per-vertex, fine detail smudges</td><td>2048 px texture, the picture itself painted onto what it shows</td></tr>
+        <tr><td><b>Detail</b></td><td>Lost when simplified</td><td>Normal map baked from the full mesh</td></tr>
+        <tr><td><b>Material</b></td><td>None: viewers render it metallic and dark</td><td>Matte</td></tr>
+        <tr><td><b>Orientation</b></td><td>Z-up: phones and AR show it lying down</td><td>Y-up, facing you</td></tr>
+        <tr><td><b>Mesh</b></td><td>~1M triangles, 30–40 MB, crumbs and floaters</td><td>Cleaned, ~200k triangles, ~10 MB with textures</td></tr>
+      </tbody>
+    </table></div>
+    <p style="margin-top:18px;font-size:15px"><b>Pick Poppet</b> for a clean <code>.glb</code> from one picture on a Mac, in one command, that opens right in any viewer. <b>Pick Apple's demo</b> on Linux with an NVIDIA GPU, to compare checkpoints side by side, or for its experimental PBR meshes.</p>
   </div>
 </section>
 
@@ -189,12 +213,12 @@ cd flito-cli</pre></div>
     <h2>What happens when you run it</h2>
     <p class="sub">Poppet doesn't change the model. It runs Apple's pipeline headlessly with settings that fit a Mac, and writes the result where you asked.</p>
     <div class="pipe">
-      <div><b>Cut out</b>Removes the background, unless the picture is already transparent.<i>~7 s</i></div>
-      <div><b>Look</b>A DINOv2 vision model reads the 518×518 picture.<i>part of ~49 s</i></div>
-      <div><b>Imagine</b>FLiTo generates shape tokens in 1, 4 or 25 steps.<i>~49 s</i></div>
-      <div><b>Splat</b>Tokens become 3D Gaussians with view-dependent colour.<i>~27 s</i></div>
-      <div><b>Mesh</b>LiTo's decoder builds a mesh, then it's lightly smoothed and simplified.<i>~65 s</i></div>
-      <div><b>Texture</b>The mesh is unwrapped and a 2048² texture is painted from the Gaussians.<i>~7 s</i></div>
+      <div><b>Cut out</b>Removes the background, unless the picture is already transparent.<i>~22 s</i></div>
+      <div><b>Look</b>A DINOv2 vision model reads the 518×518 picture.<i>part of ~90 s</i></div>
+      <div><b>Imagine</b>FLiTo generates shape tokens in 1, 4 or 25 steps, three times; the most consistent try is kept.<i>~90 s</i></div>
+      <div><b>Splat</b>Tokens become 3D Gaussians with view-dependent colour.<i>part of ~90 s</i></div>
+      <div><b>Mesh</b>LiTo's decoder builds a mesh, then it's lightly smoothed and simplified.<i>~60 s</i></div>
+      <div><b>Texture</b>The mesh is unwrapped; the texture is painted from the picture where it shows the surface, from the Gaussians elsewhere, plus a normal map.<i>~17 s</i></div>
     </div>
     <p style="margin-top:18px;font-size:15px">Times measured on an M3 Pro with 18 GB, default quality. Loading the model adds about a minute per run.</p>
   </div>
@@ -213,6 +237,10 @@ cd flito-cli</pre></div>
           <tr><td><code>--best</code></td><td>The 25-step teacher model. Much slower, 10–15 minutes.</td></tr>
           <tr><td><code>--faces N</code></td><td>Simplify to about N triangles. Default 200,000; <code>0</code> keeps all.</td></tr>
           <tr><td><code>--smooth N</code></td><td>Light smoothing passes on the mesh. Default 10; <code>0</code> is off.</td></tr>
+          <tr><td><code>--tries N</code></td><td>Generate N times, keep the most consistent. Default 3 (1 with <code>--best</code>).</td></tr>
+          <tr><td><code>--center</code></td><td>Centre the object first, for a subject far off to one side.</td></tr>
+          <tr><td><code>--no-photo</code></td><td>Don't paint the picture onto the parts it shows.</td></tr>
+          <tr><td><code>--no-normal-map</code></td><td>Skip the fine-relief normal map.</td></tr>
           <tr><td><code>--texture SIZE</code></td><td>Baked texture size. Default 2048; <code>0</code> uses vertex colours.</td></tr>
           <tr><td><code>--raw</code></td><td>The decoder's mesh as is: about a million triangles, vertex colours.</td></tr>
           <tr><td><code>--splat</code></td><td>Also write the Gaussian splat as <code>.spz</code>.</td></tr>
@@ -285,7 +313,7 @@ fetch('showcase/showcase.json').then(r => r.json()).then(items => {
     <article class="item">
       <div class="pair">
         <img class="src" src="showcase/${esc(it.slug)}.jpg" alt="Input picture: ${esc(it.title)}" loading="lazy">
-        <model-viewer src="showcase/${esc(it.slug)}.glb" orientation="0deg -90deg 0deg" camera-orbit="${esc(it.orbit || '20deg 78deg auto')}" camera-controls ${reduce ? '' : 'auto-rotate'} rotation-per-second="14deg" interaction-prompt="none" loading="lazy" shadow-intensity="0.7" environment-image="neutral" touch-action="pan-y" alt="3D model of ${esc(it.title)}"></model-viewer>
+        <model-viewer src="showcase/${esc(it.slug)}.glb" camera-orbit="${esc(it.orbit || '20deg 78deg auto')}" camera-controls ${reduce ? '' : 'auto-rotate'} rotation-per-second="14deg" interaction-prompt="none" loading="lazy" shadow-intensity="0.7" environment-image="neutral" touch-action="pan-y" alt="3D model of ${esc(it.title)}"></model-viewer>
       </div>
       <div class="meta">
         <h3>${esc(it.title)}</h3>
@@ -297,7 +325,6 @@ fetch('showcase/showcase.json').then(r => r.json()).then(items => {
     `<li><b>${esc(it.title)}</b>: “${esc(it.credit.title)}” by ${esc(it.credit.author)}, <a href="${esc(it.credit.license_url)}">${esc(it.credit.license)}</a>, from <a href="${esc(it.credit.source_url)}">the original</a>${it.credit.changes ? ', ' + esc(it.credit.changes) : ''}.</li>`).join('');
   const hero = items.find(i => i.hero) || items[0];
   const hm = document.getElementById('heroModel');
-  hm.setAttribute('orientation', '0deg -90deg 0deg');
   hm.setAttribute('camera-orbit', hero.orbit || '20deg 78deg auto');
   hm.src = `showcase/${hero.slug}.glb`;
   if (reduce) hm.removeAttribute('auto-rotate');

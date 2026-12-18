@@ -5,7 +5,7 @@
     "kind": "Character",
     "hero": true,
     "faces": "200,000",
-    "seconds": 159,
+    "seconds": 234,
     "credit": {
       "title": "Cute Chick",
       "author": "iclartworks",
@@ -15,7 +15,7 @@
       "license_url": "https://creativecommons.org/licenses/by/4.0/",
       "changes": "cropped, then turned into 3D with FLiTo"
     },
-    "orbit": "70deg 80deg auto"
+    "orbit": "-20deg 80deg auto"
   },
   {
     "slug": "chest",
@@ -23,7 +23,7 @@
     "kind": "Prop",
     "hero": false,
     "faces": "200,000",
-    "seconds": 153,
+    "seconds": 223,
     "credit": {
       "title": "Stylized Tresure Chest",
       "author": "Mark Bai (bcfbox)",
@@ -33,15 +33,15 @@
       "license_url": "https://creativecommons.org/licenses/by/4.0/",
       "changes": "cropped, then turned into 3D with FLiTo"
     },
-    "orbit": "70deg 80deg auto"
+    "orbit": "-20deg 80deg auto"
   },
   {
     "slug": "spellbook",
     "title": "Arcane spellbook",
     "kind": "Prop",
     "hero": false,
-    "faces": "199,999",
-    "seconds": 159,
+    "faces": "200,000",
+    "seconds": 235,
     "credit": {
       "title": "Arcane Spellbook",
       "author": "Kayla Hill (kaylahill)",
@@ -51,7 +51,7 @@
       "license_url": "https://creativecommons.org/licenses/by/4.0/",
       "changes": "cropped, then turned into 3D with FLiTo"
     },
-    "orbit": "70deg 80deg auto"
+    "orbit": "-20deg 80deg auto"
   },
   {
     "slug": "dragon",
@@ -59,7 +59,7 @@
     "kind": "Character",
     "hero": false,
     "faces": "200,000",
-    "seconds": 156,
+    "seconds": 234,
     "credit": {
       "title": "Cute Dragon",
       "author": "shakiller",
@@ -69,6 +69,6 @@
       "license_url": "https://creativecommons.org/licenses/by/4.0/",
       "changes": "cropped, then turned into 3D with FLiTo"
     },
-    "orbit": "70deg 80deg auto"
+    "orbit": "-20deg 80deg auto"
   }
 ]

@@ -175,8 +175,140 @@ def pad(image: np.ndarray, filled: np.ndarray, passes: int = 16) -> np.ndarray:
     return img
 
 
-def bake(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, gaussians: dict, size: int = 2048):
-    """UV-unwrap the mesh and bake a colour texture from the Gaussians.
+def smoothstep(lo: float, hi: float, x: np.ndarray) -> np.ndarray:
+    t = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def photo_layer(vertices, faces, points, normals, photo: np.ndarray, cam):
+    """Colours from the input photo for the surface points the photo shows, and how much to trust each.
+
+    A point takes the photo's colour where it is visible from the photo's camera (depth test), faces it (full weight
+    up to 53 degrees off the view axis, none past 75: grazing pixels are stretched), and lies well inside the
+    cut-out (edge pixels mix in background) and away from depth jumps (where a small misfit would paint one surface
+    onto another).
+
+    Args:
+        photo: (h, h, 4) float [0, 1] straight RGBA, the same crop as the picture the model saw.
+        cam: flito_view.Camera for that picture (any size).
+
+    Returns:
+        colours (n, 3) [0, 1], weights (n,) [0, 1].
+    """
+    import cv2
+    import flito_view
+
+    size = photo.shape[0]
+    cam = cam.scaled(size)
+    depth, _ = flito_view.zbuffer(vertices, faces, cam)
+    px, py, z = cam.project(points)
+    xi = np.clip(np.floor(px).astype(np.int64), 0, size - 1)
+    yi = np.clip(np.floor(py).astype(np.int64), 0, size - 1)
+    inside = (px >= 0) & (px < size) & (py >= 0) & (py < size)
+    tol = 0.004 * cam.distance
+    visible = inside & (z <= depth[yi, xi] + tol)
+    facing = np.einsum("nc,nc->n", normals, cam.direction(points))
+    weight = visible * smoothstep(0.25, 0.6, facing)
+
+    # stay a few pixels inside the cut-out, and away from depth jumps
+    px_scale = size / 1024
+    solid = (photo[..., 3] > 0.98).astype(np.uint8)
+    inner = cv2.distanceTransform(solid, cv2.DIST_L2, 3)
+    finite = np.isfinite(depth)
+    d = np.where(finite, depth, depth[finite].max() * 2 if finite.any() else 10.0).astype(np.float32)
+    jump = (cv2.dilate(d, np.ones((3, 3), np.uint8)) - cv2.erode(d, np.ones((3, 3), np.uint8))) > 0.03 * cam.distance
+    away = cv2.distanceTransform((~jump).astype(np.uint8), cv2.DIST_L2, 3)
+    margin = np.minimum(smoothstep(2 * px_scale, 8 * px_scale, inner), smoothstep(2 * px_scale, 8 * px_scale, away))
+    weight = weight * margin[yi, xi]
+
+    return np.clip(bilinear(photo[..., :3], px - 0.5, py - 0.5), 0, 1), weight
+
+
+def bilinear(image: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Sample an (h, w, c) image at pixel coordinates (centres at integers), clamped at the borders."""
+    h, w = image.shape[:2]
+    x = np.clip(x, 0, w - 1)
+    y = np.clip(y, 0, h - 1)
+    x0 = np.minimum(np.floor(x).astype(np.int64), w - 2)
+    y0 = np.minimum(np.floor(y).astype(np.int64), h - 2)
+    fx, fy = (x - x0)[:, None], (y - y0)[:, None]
+    return ((image[y0, x0] * (1 - fx) + image[y0, x0 + 1] * fx) * (1 - fy)
+            + (image[y0 + 1, x0] * (1 - fx) + image[y0 + 1, x0 + 1] * fx) * fy)
+
+
+def match_colours(gauss: np.ndarray, photo: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """Per-channel gain that maps the Gaussians' colours onto the photo's, measured where both see the surface
+    well. Applied to the whole texture, so the photo-painted front and the Gaussian-coloured back meet without a
+    step. Clamped to +-25%."""
+    good = weight > 0.9
+    if good.sum() < 1000:
+        return np.ones(3)
+    g, p = gauss[good], photo[good]
+    gain = np.median(p + 1e-3, axis=0) / np.median(g + 1e-3, axis=0)
+    return np.clip(gain, 0.8, 1.25)
+
+
+def vertex_tangents(vertices, faces, normals, uv):
+    """Per-vertex tangents (v, 4: xyz and handedness) from the UV layout, as glTF's TANGENT attribute: the
+    accumulated triangle tangents, made orthogonal to the normal (Gram-Schmidt)."""
+    p0, p1, p2 = vertices[faces[:, 0]], vertices[faces[:, 1]], vertices[faces[:, 2]]
+    t0, t1, t2 = uv[faces[:, 0]], uv[faces[:, 1]], uv[faces[:, 2]]
+    e1, e2 = p1 - p0, p2 - p0
+    d1, d2 = t1 - t0, t2 - t0
+    r = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]
+    r = np.where(np.abs(r) > 1e-12, 1.0 / np.where(np.abs(r) > 1e-12, r, 1.0), 0.0)[:, None]
+    sdir = (e1 * d2[:, 1:2] - e2 * d1[:, 1:2]) * r
+    tdir = (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) * r
+    tan = np.zeros_like(vertices)
+    bit = np.zeros_like(vertices)
+    for k in range(3):
+        np.add.at(tan, faces[:, k], sdir)
+        np.add.at(bit, faces[:, k], tdir)
+    t = tan - normals * np.einsum("vc,vc->v", normals, tan)[:, None]
+    norm = np.linalg.norm(t, axis=1, keepdims=True)
+    fallback = np.cross(normals, np.where(np.abs(normals[:, :1]) < 0.9, [[1.0, 0, 0]], [[0, 1.0, 0]]))
+    t = np.where(norm > 1e-12, t / np.maximum(norm, 1e-12), fallback / np.linalg.norm(fallback, axis=1, keepdims=True))
+    w = np.where(np.einsum("vc,vc->v", np.cross(normals, t), bit) < 0, -1.0, 1.0)
+    return np.c_[t, w]
+
+
+def normal_layer(points, face, bary, faces2, n2, t2, detail):
+    """Tangent-space normals (n, 3) [0, 1] RGB-encoded: the detailed mesh's smooth normal at the point nearest
+    each texel, in the frame of the simplified mesh's interpolated normal and tangent.
+
+    Args:
+        detail: (vertices, faces, vertex normals) of the full-resolution mesh.
+    """
+    import open3d as o3d
+
+    hv, hf, hn = detail
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(o3d.core.Tensor(hv.astype(np.float32)), o3d.core.Tensor(hf.astype(np.uint32)))
+    out = scene.compute_closest_points(o3d.core.Tensor(points.astype(np.float32)))
+    prim = out["primitive_ids"].numpy().astype(np.int64)
+    puv = out["primitive_uvs"].numpy().astype(np.float64)
+    tri = hf[prim]
+    w = np.c_[1 - puv[:, 0] - puv[:, 1], puv[:, 0], puv[:, 1]]
+    nh = np.einsum("nc,ncd->nd", w, hn[tri])
+    nh /= np.maximum(np.linalg.norm(nh, axis=1, keepdims=True), 1e-12)
+    corners = faces2[face]
+    n = np.einsum("nc,ncd->nd", bary, n2[corners])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    tw = np.einsum("nc,ncd->nd", bary, t2[corners])
+    t = tw[:, :3] - n * np.einsum("nc,nc->n", n, tw[:, :3])[:, None]
+    t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-12)
+    sign = np.where(tw[:, 3] < 0, -1.0, 1.0)[:, None]
+    b = np.cross(n, t) * sign
+    ts = np.stack([np.einsum("nc,nc->n", nh, t), np.einsum("nc,nc->n", nh, b), np.einsum("nc,nc->n", nh, n)], 1)
+    ts[:, 2] = np.maximum(ts[:, 2], 0.05)  # never point a normal away from the surface
+    ts /= np.linalg.norm(ts, axis=1, keepdims=True)
+    return ts * 0.5 + 0.5
+
+
+def bake(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, gaussians: dict, size: int = 2048,
+         photo=None, camera=None, stats: dict | None = None, detail=None):
+    """UV-unwrap the mesh and bake a colour texture from the Gaussians, and, given the input photo and its camera,
+    from the photo where it shows the surface.
 
     Returns:
         vertices (v2, 3), faces (f, 3), normals (v2, 3), uv (v2, 2) v up, texture (size, size, 3) uint8 sRGB.
@@ -189,16 +321,36 @@ def bake(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray, gaussians
     nrm = np.einsum("nc,ncd->nd", bary, n2[corners])
     nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
     colours = sample_gaussians(points, nrm, gaussians)
+    if photo is not None and camera is not None:
+        pc, w = photo_layer(vertices, faces, points, nrm, photo, camera)
+        gain = match_colours(colours, pc, w)
+        colours = np.clip(colours * gain, 0, 1)
+        colours = colours * (1 - w[:, None]) + pc * w[:, None]
+        if stats is not None:
+            stats.update(photo_texels=float((w > 0.5).mean()), colour_gain=[round(float(x), 3) for x in gain])
     image = np.zeros((size * size, 3), np.float64)
     image[texel] = colours
     filled = np.zeros(size * size, bool)
     filled[texel] = True
     image = pad(image.reshape(size, size, 3), filled.reshape(size, size))
     texture = (np.clip(image, 0, 1) * 255 + 0.5).astype(np.uint8)
-    return v2, faces2, n2, uv, texture
+    if detail is None:
+        return v2, faces2, n2, uv, texture, None, None
+    t2 = vertex_tangents(v2, faces2, n2, uv)
+    nmap = np.zeros((size * size, 3), np.float64)
+    nmap[texel] = normal_layer(points, face, bary, faces2, n2, t2, detail)
+    nmap = pad(nmap.reshape(size, size, 3), filled.reshape(size, size))
+    nmap[~filled.reshape(size, size)] = [0.5, 0.5, 1.0]
+    # half the colour texture's size: the relief it carries is softer than colour detail, and it keeps the file small
+    import cv2
+
+    nmap = cv2.resize(nmap.astype(np.float32), (size // 2, size // 2), interpolation=cv2.INTER_AREA) * 2 - 1
+    nmap /= np.maximum(np.linalg.norm(nmap, axis=2, keepdims=True), 1e-6)
+    return v2, faces2, n2, uv, texture, (np.clip(nmap * 0.5 + 0.5, 0, 1) * 255 + 0.5).astype(np.uint8), t2
 
 
-def write_textured_glb(path: str, vertices, faces, normals, uv, texture: np.ndarray, quality: int = 92) -> None:
+def write_textured_glb(path: str, vertices, faces, normals, uv, texture: np.ndarray, quality: int = 92,
+                       normal_map: np.ndarray | None = None, tangents: np.ndarray | None = None) -> None:
     """A binary glTF 2.0 file: positions, normals, UVs, indices, one matte double-sided material with the texture as
     its base colour (JPEG, sRGB, as glTF expects base colour textures to be)."""
     from PIL import Image
@@ -235,20 +387,30 @@ def write_textured_glb(path: str, vertices, faces, normals, uv, texture: np.ndar
     tco = accessor(np.ascontiguousarray(uv_gltf, np.float32), "VEC2", 5126, 34962)
     idx = accessor(np.ascontiguousarray(faces, np.uint32).reshape(-1), "SCALAR", 5125, 34963)
     img_view = add(tex)
+    extra_attrs, extra_material = {}, {}
+    images = [{"bufferView": img_view, "mimeType": "image/jpeg"}]
+    textures = [{"source": 0, "sampler": 0}]
+    if normal_map is not None and tangents is not None:
+        extra_attrs["TANGENT"] = accessor(np.ascontiguousarray(tangents, np.float32), "VEC4", 5126, 34962)
+        nbuf = io.BytesIO()
+        Image.fromarray(normal_map).save(nbuf, format="JPEG", quality=95, subsampling=0, optimize=True)
+        images.append({"bufferView": add(nbuf.getvalue()), "mimeType": "image/jpeg"})
+        textures.append({"source": 1, "sampler": 0})
+        extra_material["normalTexture"] = {"index": 1}
 
     doc = {
         "asset": {"version": "2.0", "generator": "flito"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": [{"mesh": 0}],
-        "meshes": [{"primitives": [{"attributes": {"POSITION": pos, "NORMAL": nrm, "TEXCOORD_0": tco},
+        "meshes": [{"primitives": [{"attributes": {"POSITION": pos, "NORMAL": nrm, "TEXCOORD_0": tco, **extra_attrs},
                                     "indices": idx, "material": 0}]}],
-        "materials": [{"name": "baked", "doubleSided": True,
+        "materials": [{"name": "baked", "doubleSided": True, **extra_material,
                        "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.0,
                                                 "roughnessFactor": 0.8}}],
-        "textures": [{"source": 0, "sampler": 0}],
+        "textures": textures,
         "samplers": [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}],
-        "images": [{"bufferView": img_view, "mimeType": "image/jpeg"}],
+        "images": images,
         "accessors": accessors,
         "bufferViews": views,
         "buffers": [{"byteLength": 0}],

@@ -30,7 +30,7 @@ Python or Homebrew for you to manage, nothing installed system-wide, and no serv
 | <img src="docs/showcase/chick.jpg" width="170" alt="Bucket-hat chick: input picture"> | <img src="docs/showcase/chest.jpg" width="170" alt="Treasure chest: input picture"> | <img src="docs/showcase/spellbook.jpg" width="170" alt="Arcane spellbook: input picture"> | <img src="docs/showcase/dragon.jpg" width="170" alt="Big-eyed dragon: input picture"> |
 | <img src="docs/showcase/chick-3d.png" width="170" alt="Bucket-hat chick: generated 3D model"> | <img src="docs/showcase/chest-3d.png" width="170" alt="Treasure chest: generated 3D model"> | <img src="docs/showcase/spellbook-3d.png" width="170" alt="Arcane spellbook: generated 3D model"> | <img src="docs/showcase/dragon-3d.png" width="170" alt="Big-eyed dragon: generated 3D model"> |
 
-<p align="center"><sub>Top: the one picture that went in. Bottom: the generated model, at default settings, about 2.5 minutes each on an M3 Pro.
+<p align="center"><sub>Top: the one picture that went in. Bottom: the generated model, at default settings, about 4 minutes each on an M3 Pro.
 <a href="https://kucukkanat.github.io/flito-cli/#gallery">Spin them in 3D on the website.</a> Pictures CC BY 4.0, see <a href="CREDITS.md">CREDITS.md</a>.</sub></p>
 <!-- GALLERY:END -->
 
@@ -47,7 +47,7 @@ Python or Homebrew for you to manage, nothing installed system-wide, and no serv
    ./flito examples/chick.jpg
    ```
    The first run takes 15–20 minutes and about 10 GB: it fetches pixi, Apple's code at a pinned commit, a Python
-   environment and the model weights. Later runs load the model in about a minute, then take about 3 minutes per picture.
+   environment and the model weights. Later runs take about 4 minutes per picture, loading included.
 3. **Look at it.** Open it in Preview or Blender, or drop it on <https://gltf-viewer.donmccurdy.com>.
    ```bash
    open -a Preview examples/chick.glb
@@ -84,7 +84,7 @@ What the output looks like:
 ## Options
 
 ```text
-./flito IMAGE [-o OUT.glb] [--fast | --best] [--faces N] [--smooth N] [--texture SIZE] [--raw]
+./flito IMAGE [-o OUT.glb] [--fast | --best] [--tries N] [--center] [--faces N] [--smooth N] [--texture SIZE] [--raw]
               [--splat] [--no-color-mesh] [--keep-background] [--json] [-q | -v] [-f]
 ```
 
@@ -96,6 +96,10 @@ What the output looks like:
 | `--best` | The LiTo teacher, 25 steps: much slower (10–15 minutes per picture on an M3 Pro). |
 | `--faces N` | Simplify the mesh to about N triangles (default 200,000; `0` keeps all, about a million). |
 | `--smooth N` | Light Taubin smoothing passes on the mesh (default 10; `0` turns it off). |
+| `--tries N` | Generate N times and keep the most consistent (default 3, or 1 with `--best`; ~30 s per try). |
+| `--center` | Centre the object in the frame first, for a subject far off to one side. |
+| `--no-photo` | Colour the texture from the model alone, without painting the picture onto what it shows. |
+| `--no-normal-map` | Skip the normal map (fine relief). |
 | `--texture SIZE` | Size of the baked colour texture (default 2048). `0` stores colours on the vertices instead: blurrier, but no UV map. |
 | `--raw` | The decoder's mesh exactly as it comes out (same as `--faces 0 --smooth 0 --texture 0`; about 1 million triangles, 30–40 MB). |
 | `--splat` | Also write the Gaussian splat as `.spz` (view it with [Spark](https://sparkjs.dev) or [SuperSplat](https://superspl.at/editor)). |
@@ -139,6 +143,32 @@ done
 }
 ```
 
+## What Poppet adds to Apple's original
+
+Apple's [ml-flito](https://github.com/apple-aiml-research/ml-flito) ships the model with a web demo (a FastAPI
+server you open in a browser) and research scripts. Poppet calls the same model through the same functions, so the
+shapes it imagines are the model's own. Everything around the model is new: how it's installed, how it runs on a
+Mac, and what the finished file looks like.
+
+| | Apple's demo | Poppet |
+|---|---|---|
+| **Setup** | Clone, install pixi, build the environment, start a server, open a browser | `./flito picture.png`; the first run sets itself up inside the folder |
+| **Use** | Click through a web page, one picture at a time | One command, scriptable, `--json` output for pipelines |
+| **Mac memory** | The mesh step asks for over 10 GB of GPU memory at once; on an 18 GB Mac an uncapped run can kernel-panic the machine | Capped GPU memory, generation and meshing in separate processes, attention and sparse convolutions in blocks, a free-memory watchdog, one run at a time ([details](#memory-safety)) |
+| **Bad tries** | One sample per click; a wing growing out of a head is yours to spot and rerun | Three tries, scored from the picture's own camera and against each other; the most consistent one is kept ([details](#three-tries-keep-the-best)) |
+| **Colour** | Colours on the vertices of the mesh: fine detail (runes, stitching, painted lines) smudges | A 2048 px texture baked from the Gaussians, with the input picture itself painted onto the parts it shows ([details](#textures)) |
+| **Surface detail** | Lost when the mesh is simplified | Baked into a normal map from the full-resolution mesh |
+| **Material** | None, so viewers fall back to glTF's default: fully metallic, dark and over-saturated | Matte, double-sided |
+| **Orientation** | Z-up, facing sideways: phones, Preview and AR show the model lying on its back | Y-up and facing the camera, as glTF expects |
+| **Mesh** | About a million triangles, 30–40 MB, with crumbs sealed inside and pieces floating loose | Hidden and floating pieces removed, lightly smoothed, simplified to ~200k triangles, ~10 MB with textures |
+
+**Why pick Poppet:** you want a usable `.glb` from a picture on a Mac with one command, that opens correctly in
+any viewer, keeps the picture's detail, and won't take the machine down.
+
+**When to use Apple's demo instead:** you're on Linux with an NVIDIA GPU, you want to compare checkpoints and
+samplers side by side, or you want its experimental PBR-material mesh. And if you need speed over polish,
+`--tries 1 --texture 0` brings Poppet close to the demo's output in about 2 minutes.
+
 ## Getting good results
 
 - **One subject, whole and centred**, on a plain background, seen from the front or a slight angle.
@@ -165,12 +195,12 @@ web demo, without the web server, in two processes one after the other (see [Mem
 |---|---|---|
 | Load | the FLiTo checkpoint, onto the GPU | ~35 s |
 | Cut out | BRIA RMBG-2.0 background removal, on the CPU | ~22 s |
-| Look + imagine + splat | DINOv2 reads the 518×518 picture, FLiTo samples shape tokens, LiTo decodes them into 3D Gaussians (MLX) | ~30 s |
-| Mesh | a fresh process loads LiTo's tokenizer and SDF decoder, runs FlexiCubes, colours from the Gaussians | ~60 s |
-| Clean up | light Taubin smoothing, quadric simplification to ~200k triangles (Open3D) | ~5 s |
-| Texture | UV unwrap ([xatlas](https://github.com/jpcy/xatlas)), then a 2048² colour texture sampled from the Gaussians ([below](#textures)) | ~7 s |
+| Look + imagine + splat, ×3 | DINOv2 reads the 518×518 picture, FLiTo samples shape tokens, LiTo decodes them into 3D Gaussians (MLX); three tries, each scored, the most consistent kept ([below](#three-tries-keep-the-best)) | ~90 s |
+| Mesh | a fresh process loads LiTo's tokenizer and SDF decoder, runs FlexiCubes | ~60 s |
+| Clean up | hidden pieces dropped, light Taubin smoothing, quadric simplification to ~200k triangles (Open3D) | ~5 s |
+| Texture | camera fit, UV unwrap ([xatlas](https://github.com/jpcy/xatlas)), colour from the Gaussians and the photo, normal map ([below](#textures)) | ~17 s |
 
-About 2.5 minutes in all.
+About 3.8 minutes in all; `--tries 1` makes it about 2.8.
 
 ### Memory safety
 
@@ -199,22 +229,74 @@ The raw mesh comes out with about a million triangles (30–40 MB).
 By default flito smooths it lightly and simplifies it to about 200,000 triangles, which looks the same as the full
 mesh at a fifth of the size. Pass `--raw` to keep it as is.
 
+### Three tries, keep the best
+
+The model is random: run the same picture twice and you get two different models, and now and then one goes
+wrong (a wing growing out of the head, a broken back). flito generates three by default, ~30 s each, and keeps one:
+
+- each try is seen from the picture's own camera and scored against the picture (silhouette overlap and colour);
+- among the tries within 0.02 of the best score, it keeps the one **closest in 3D to the others** (symmetric chamfer
+  distance between their Gaussian centres). Failures are usually on the side the picture doesn't show, where the
+  picture score can't see them, but they make a try unlike the others.
+
+`--tries 1` skips this (about a minute faster); `--tries 5` is more thorough. With `--best` the default is one try.
+
+### The input picture's camera
+
+FLiTo is trained with the picture's camera on the +x axis, looking at the origin, z up; distance and lens vary from
+picture to picture. flito fits them by matching the model's silhouette from +x to the picture's cut-out
+([`src/flito_view.py`](src/flito_view.py), a small NumPy depth-buffer rasterizer): on the gallery the silhouettes
+overlap by 0.97–0.99. The tries are scored and the photo painted with this camera.
+
+### Clean-up
+
+Before smoothing and simplification, the pieces of the mesh that no view from outside can see are dropped: crumbs
+the decoder seals inside the model, up to 3% of its triangles. Renders before and after are pixel-identical; the
+triangles go to the visible surface instead. Visible pieces stay however small, since a dragon's claws are separate
+pieces. Pieces floating loose are dropped too: further than 10% of the model's size from the main body and under
+10% of its surface (a second beak hovering beside a head). Wings and claws sit within 6%.
+
+Last, the model is turned to glTF's convention, +Y up and facing +Z: the model's own frame is +Z up with the
+picture's camera on +X, which viewers showed lying on its back.
+
 ### Textures
 
 FLiTo's own mesh decoder colours each vertex from the nearest 3D Gaussians. On a 200k-triangle mesh that is only
-~100k colour samples, so runes, stitching and painted edges smudge. flito bakes a texture instead:
+~100k colour samples, so runes, stitching and painted edges smudge. flito bakes textures instead
+([`src/flito_texture.py`](src/flito_texture.py)):
 
 1. **Unwrap.** [xatlas](https://github.com/jpcy/xatlas) cuts the mesh into ~2,500 charts and packs them into one
    square. The mesh is first split into 27 boxes, which xatlas charts in parallel: ~3 s instead of ~50 s.
 2. **Rasterize.** Each texel learns its point and normal on the surface (NumPy, in UV space).
-3. **Sample.** Each texel's colour is a weighted mix of its 16 nearest Gaussians. A Gaussian counts more the more
-   opaque it is and the closer it lies along the surface, and much less when it sits off the surface along the normal:
-   one from the far side of a thin part, or from inside, would leave a dark speck.
-4. **Pad.** Colours grow a few texels past each chart's edge, so filtering and mipmaps don't show seams.
+3. **Sample the model.** Each texel's colour is a weighted mix of its 16 nearest Gaussians. A Gaussian counts more
+   the more opaque it is and the closer it lies along the surface, and much less when it sits off the surface along
+   the normal: one from the far side of a thin part, or from inside, would leave a dark speck.
+4. **Paint from the photo.** Where the picture shows the surface, the texel takes the photo's own colour (a
+   1536 px crop): it has to be visible from the picture's camera (depth test), face it (full weight up to 53° off
+   the view axis, none past 75°), and lie a few pixels inside the cut-out and away from depth jumps, where a slight
+   misfit would paint one surface onto another. The weight ramps, so there is no seam where the photo ends. The
+   rest of the texture gets a per-channel colour match to the photo first, so front and back agree.
+5. **Normal map.** The relief of the full mesh (~1 million triangles, before smoothing) is baked into a tangent-space
+   normal map at half the texture's size, with tangents written to the file, so the 200k-triangle mesh keeps the
+   finer bumps.
+6. **Pad.** Colours grow a few texels past each chart's edge, so filtering and mipmaps don't show seams.
 
-The result is a standard glTF: positions, normals, UVs and one matte material with a JPEG base-colour texture
-(about 7.5 MB in all). Anything that reads glTF shows it, including tools that ignore vertex colours.
-It runs on the CPU in a few seconds; `--texture 0` gives the old vertex colours.
+The result is a standard glTF: positions, normals, tangents, UVs and one matte material with a JPEG base-colour
+texture and a normal map (about 10 MB). Anything that reads glTF shows it, including tools that ignore vertex
+colours. It all runs on the CPU in about 25 s. `--no-photo` and `--no-normal-map` turn steps 4 and 5 off;
+`--texture 0` gives the old vertex colours.
+
+### What didn't help
+
+Measured, and left out:
+
+- **More triangles.** 500k looks the same as 200k at 2.5× the size.
+- **`--best`.** Slightly cleaner, 5× slower.
+- **Removing baked-in shading** (lifting colours by ambient occlusion): it made creases glow. The photo's shadows
+  stay in the texture.
+- **A finer mesh grid.** The decoder's 256³ grid is part of the trained network; it can't be raised without retraining.
+- **Apple's PBR mesh path** (work in progress upstream): its surfaces came out in fragments.
+- **Other picture preparation.** flito uses the same settings as Apple's demo, which the model was tuned with.
 
 Everything it downloads stays in `.flito/`, including the PyTorch, Hugging Face and background-removal caches. Set
 `FLITO_HOME` to keep it somewhere else.

@@ -130,6 +130,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                    help="Taubin smoothing iterations (default 10; 0 turns it off)")
     p.add_argument("--texture", type=int, default=2048, metavar="SIZE",
                    help="colour texture size in pixels (default 2048; 0 stores colours on the vertices instead)")
+    p.add_argument("--tries", type=int, default=None, metavar="N",
+                   help="generate N times and keep the most consistent one (default 3, or 1 with --best; "
+                        "each try is ~30 s, ~10 min with --best)")
+    p.add_argument("--no-normal-map", action="store_true", help="don't bake the fine surface relief into a normal map")
+    p.add_argument("--center", action="store_true",
+                   help="centre the object in the frame instead of keeping the photo's centre (for an object far off-centre)")
+    p.add_argument("--no-photo", action="store_true",
+                   help="colour the texture from the model alone, without painting the picture onto the front")
     p.add_argument("--raw", action="store_true", help="the decoder's mesh as is: same as --faces 0 --smooth 0 --texture 0")
     p.add_argument("--no-color-mesh", action="store_true", help="geometry only, no vertex colours (a bit faster)")
     p.add_argument("--cells", choices=["finetuned", "original"], default=None,
@@ -150,6 +158,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         p.error("--texture: give a size from 256 to 8192, or 0 for vertex colours")
     if args.no_color_mesh:
         args.texture = 0
+    if args.tries is None:
+        args.tries = 1 if args.quality == "best" else 3
+    if not 1 <= args.tries <= 8:
+        p.error("--tries: give 1 to 8")
     if args.raw:
         args.faces, args.smooth, args.texture = 0, 0, 0
     return args
@@ -173,6 +185,8 @@ LOWEST_FREE = {"percent": None}
 STAGE = {"name": "starting"}
 LOWEST_BY_STEP: dict[str, int] = {}
 MIN_FREE_GB_TO_START = 7.0
+#: Resolution of the input crop kept for painting the texture (the model itself sees 518 x 518).
+PHOTO_PX = 1536
 
 
 def _sysctl_int(name: str) -> int | None:
@@ -355,6 +369,8 @@ def run(args: argparse.Namespace) -> dict:
         "seconds": {k: round(v, 1) for k, v in timings.items()},
         "lowest_free_memory_percent": min(lowest) if lowest else None,
         "lowest_free_memory_percent_by_stage": {k: v.get("lowest_free_memory_percent") for k, v in state.items()},
+        "bake": state["mesh"].get("bake") or {},
+        "generation": state["generate"].get("tries") or {},
     }
     if not args.quiet and not args.json:
         size = result["glb_bytes"] / 1e6
@@ -519,9 +535,11 @@ def stage_generate(args: argparse.Namespace) -> None:
     out.status("removing the background" if remove_bg else "using the picture's own transparency")
     with hushed(args.verbose):
         by_px = demo.preprocess_image_at(
-            pil, img_resolutions=[slot.cond_px], crop=True, remove_bg=remove_bg, keep_optical_axis=True
+            pil, img_resolutions=[slot.cond_px, PHOTO_PX], crop=True, remove_bg=remove_bg, keep_optical_axis=not args.center
         )
     cond_rgba = by_px[slot.cond_px]["rgba"]
+    # the same crop at a higher resolution, to paint the texture from (see flito_texture.photo_layer)
+    np.save(os.path.join(args._work, "photo.npy"), (by_px[PHOTO_PX]["rgba"].numpy() * 255).round().astype(np.uint8))
     demo._rembg_session = None  # the background remover holds GPU memory the generator needs
     release_memory()
     timings["prepare"] = time.time() - t
@@ -529,9 +547,71 @@ def stage_generate(args: argparse.Namespace) -> None:
 
     # ---- generate -------------------------------------------------------------------------------------------
     STAGE["name"] = "generating"
-    out.step(f"Generating 3D ({slot.default_sampling_steps} step{'s' if slot.default_sampling_steps != 1 else ''})")
+    steps = f"{slot.default_sampling_steps} step{'s' if slot.default_sampling_steps != 1 else ''}"
+    out.step(f"Generating 3D ({steps}" + (f", best of {args.tries})" if args.tries > 1 else ")"))
     t = time.time()
-    result_id = None
+    photo_rgba = by_px[slot.cond_px]["rgba"].numpy()
+    captured: dict = {}
+    decode = demo.decode_gaussians
+
+    def decode_and_keep(**kw):
+        gs = decode(**kw)
+        captured["gs"] = gs
+        return gs
+
+    demo.decode_gaussians = decode_and_keep
+    tries, shapes, results = [], [], []
+    best = None
+    for attempt in range(args.tries):
+        captured.clear()
+        result_id, spz_tmp = generate_once(args, demo, slot, cond_rgba, spz_path, out, attempt)
+        if args.tries == 1:
+            best = (result_id, spz_tmp, 0)
+            break
+        import flito_view
+        from lito.models.sdf_mesh import gaussian_colours
+
+        out.status(f"try {attempt + 1}/{args.tries}: comparing with the picture…")
+        gs = gaussian_colours(captured["gs"])
+        score = flito_view.score_gaussians(gs, photo_rgba)
+        tries.append(score)
+        shapes.append(flito_view.sample_shape(gs))
+        results.append((result_id, spz_tmp))
+        if os.environ.get("FLITO_KEEP_TRIES"):  # debugging: keep every try's tokens
+            torch.save(demo.stored_result(result_id), os.path.join(args._work, f"try{attempt + 1}.pt"))
+        captured.clear()
+        release_memory()
+        if os.environ.get("FLITO_PROFILE_MEMORY"):
+            import mlx.core as mx
+
+            sys.__stderr__.write(f"[try {attempt + 1}] free {free_memory_percent()}%  torch driver "
+                                 f"{torch.mps.driver_allocated_memory() / 2**30:.1f} GB  alloc "
+                                 f"{torch.mps.current_allocated_memory() / 2**30:.1f} GB  mlx active "
+                                 f"{mx.get_active_memory() / 2**30:.1f} GB cache {mx.get_cache_memory() / 2**30:.1f} GB  "
+                                 f"lowest so far {LOWEST_FREE['percent']}%\n")
+    demo.decode_gaussians = decode
+    consensus = []
+    if args.tries > 1:
+        import flito_view
+
+        kept, consensus = flito_view.pick_try(tries, shapes)
+        best = (*results[kept], kept)
+    result_id, spz_tmp = best[0], best[1]
+    if spz_path and spz_tmp:
+        shutil.copyfile(spz_tmp, spz_path)
+    torch.save(demo.stored_result(result_id), os.path.join(args._work, "tokens.pt"))
+    timings["generate"] = time.time() - t
+    picked = f", kept try {best[2] + 1}" if args.tries > 1 else ""
+    out.done(f"3D generated in {timings['generate']:.0f}s{picked}")
+    write_state(args, "generate", seconds=timings,
+                tries=dict(scores=tries, distance_to_others=consensus, kept=best[2] + 1) if args.tries > 1 else {})
+
+
+def generate_once(args, demo, slot, cond_rgba, spz_path, out, attempt: int):
+    """One generation; returns its result id and the path of its .spz (or None)."""
+    from contextlib import redirect_stderr
+
+    result_id, spz_tmp = None, None
     labels = {"sampling": "sampling shape tokens", "decoding": "decoding Gaussians", "saving": "saving splat"}
     with hushed(args.verbose):
         for u in demo.generate_3d_with_progress(
@@ -545,22 +625,19 @@ def stage_generate(args: argparse.Namespace) -> None:
         ):
             kind = u.get("type")
             if kind == "progress" and u.get("progress") == 0 and u.get("step") in labels:
-                with contextlib.redirect_stderr(sys.__stderr__):
-                    out.status(labels[u["step"]] + "…")
+                with redirect_stderr(sys.__stderr__):
+                    out.status((f"try {attempt + 1}/{args.tries}: " if args.tries > 1 else "") + labels[u["step"]] + "…")
             elif kind == "error":
                 fail(f"Generation failed: {u.get('message')}", memory_hint(u.get("message", "")))
             elif kind == "complete":
                 result_id = u["result_id"]
                 if spz_path and u.get("has_spz"):
-                    shutil.copyfile(os.path.join(demo.ASSETS_DIR, u["spz_filename"]), spz_path)
+                    spz_tmp = os.path.join(demo.ASSETS_DIR, u["spz_filename"])
             if kind == "ply_ready":
                 break  # the PLY is written; nothing else comes
     if result_id is None:
         fail("Generation ended without a result (run with -v to see the model's logs).")
-    torch.save(demo.stored_result(result_id), os.path.join(args._work, "tokens.pt"))
-    timings["generate"] = time.time() - t
-    out.done(f"3D generated in {timings['generate']:.0f}s")
-    write_state(args, "generate", seconds=timings)
+    return result_id, spz_tmp
 
 
 def stage_mesh(args: argparse.Namespace) -> None:
@@ -684,13 +761,18 @@ def stage_mesh(args: argparse.Namespace) -> None:
         out.status(f"smoothing ({args.smooth} iterations) and simplifying to ~{args.faces:,} faces"
                    + (f", baking a {args.texture}x{args.texture} texture" if args.texture else ""))
         t = time.time()
+        bake_stats: dict = {}
         faces = clean_mesh(raw_glb, glb_path, smooth=args.smooth, target_faces=args.faces,
-                           texture=args.texture, gaussians=gaussians)
+                           texture=args.texture, gaussians=gaussians,
+                           photo=None if args.no_photo else os.path.join(args._work, "photo.npy"), stats=bake_stats,
+                           normal_map=not args.no_normal_map)
         timings["cleanup"] = time.time() - t
         out.done(f"{faces:,} faces in {timings['cleanup']:.0f}s")
     else:
         shutil.copyfile(raw_glb, glb_path)
-    write_state(args, "mesh", seconds=timings, faces=faces)
+        bake_stats = {}
+    face_front(glb_path)
+    write_state(args, "mesh", seconds=timings, faces=faces, bake=bake_stats)
 
 
 def read_glb(path: str):
@@ -721,7 +803,87 @@ def read_glb(path: str):
     return accessor(attrs["POSITION"]), accessor(prim["indices"]).reshape(-1, 3), colours
 
 
-def clean_mesh(src: str, dst: str, smooth: int, target_faces: int, texture: int = 0, gaussians=None) -> int:
+def remove_hidden_parts(mesh, views: int = 48, px: int = 256) -> int:
+    """Drop the disconnected pieces of the mesh that no view from outside can see: crumbs sealed inside the model
+    by the decoder. They are invisible, but take triangles and texture space. Visible pieces stay, however small
+    (a dragon's claws are separate pieces). Returns how many triangles went."""
+    import numpy as np
+    import open3d as o3d
+
+    labels, _, _ = mesh.cluster_connected_triangles()
+    labels = np.asarray(labels)
+    if labels.max() == 0:
+        return 0
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(mesh))
+    v = np.asarray(mesh.vertices)
+    centre = (v.min(axis=0) + v.max(axis=0)) / 2
+    radius = float(np.linalg.norm(v - centre, axis=1).max()) * 1.05
+    # directions spread evenly over the sphere (Fibonacci)
+    i = np.arange(views) + 0.5
+    z = 1 - 2 * i / views
+    phi = np.pi * (1 + 5 ** 0.5) * i
+    dirs = np.stack([np.sqrt(1 - z * z) * np.cos(phi), np.sqrt(1 - z * z) * np.sin(phi), z], axis=1)
+    grid = np.linspace(-radius, radius, px)
+    gx, gy = np.meshgrid(grid, grid)
+    seen = np.zeros(labels.max() + 1, bool)
+    for d in dirs:
+        a = np.cross(d, [0.0, 0.0, 1.0] if abs(d[2]) < 0.9 else [1.0, 0.0, 0.0])
+        a /= np.linalg.norm(a)
+        b = np.cross(d, a)
+        origins = centre + gx[..., None] * a + gy[..., None] * b + 2 * radius * d
+        rays = np.concatenate([origins.reshape(-1, 3), np.broadcast_to(-d, (px * px, 3))], axis=1).astype(np.float32)
+        hit = scene.cast_rays(o3d.core.Tensor(rays))["primitive_ids"].numpy()
+        seen[labels[hit[hit != scene.INVALID_ID]]] = True
+    hidden = ~seen[labels]
+    if hidden.any():
+        mesh.remove_triangles_by_mask(hidden)
+        mesh.remove_unreferenced_vertices()
+    return int(hidden.sum())
+
+
+def remove_floaters(mesh, min_gap: float = 0.10, max_share: float = 0.10) -> int:
+    """Drop pieces that float well away from the model: more than `min_gap` of the model's size (bounding-box
+    diagonal) from the largest piece, and under `max_share` of its surface. A second copy of a beak hovering beside
+    a head, a stray crumb. Pieces that belong sit close: a dragon's wings and claws are within 6%.
+    Returns how many triangles went."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    labels, _, areas = mesh.cluster_connected_triangles()
+    labels, areas = np.asarray(labels), np.asarray(areas)
+    if len(areas) < 2:
+        return 0
+    v, f = np.asarray(mesh.vertices), np.asarray(mesh.triangles)
+    size = float(np.linalg.norm(v.max(axis=0) - v.min(axis=0)))
+    main = int(np.argmax(areas))
+    tree = cKDTree(v[np.unique(f[labels == main])])
+    drop = np.zeros(len(areas), bool)
+    for c in np.where(areas < max_share * areas.sum())[0]:
+        if c != main and tree.query(v[np.unique(f[labels == c])])[0].min() > min_gap * size:
+            drop[c] = True
+    gone = drop[labels]
+    if gone.any():
+        mesh.remove_triangles_by_mask(gone)
+        mesh.remove_unreferenced_vertices()
+    return int(gone.sum())
+
+
+def input_camera(mesh, alpha, size: int = 256):
+    """Fit the input picture's camera to the mesh (flito_view.fit_camera), on a 20k-triangle copy at 256 px."""
+    import cv2
+    import numpy as np
+    import flito_view
+
+    small = mesh.simplify_quadric_decimation(target_number_of_triangles=20000) if len(mesh.triangles) > 20000 else mesh
+    v, f = np.asarray(small.vertices), np.asarray(small.triangles)
+    target = cv2.resize(alpha.astype(np.float32), (size, size), interpolation=cv2.INTER_AREA) > 0.5
+    return flito_view.fit_camera(lambda cam: np.isfinite(flito_view.zbuffer(v, f, cam)[0]), target,
+                                 float(np.linalg.norm(v, axis=1).max()))
+
+
+def clean_mesh(src: str, dst: str, smooth: int, target_faces: int, texture: int = 0, gaussians=None,
+               photo: str | None = None, stats: dict | None = None, normal_map: bool = False) -> int:
     """
     Lightly smooth, then simplify, and write a GLB with vertex colours, normals and a matte material.
     Taubin smoothing keeps the volume (plain Laplacian shrinks it). It runs before the simplification: on a
@@ -739,6 +901,17 @@ def clean_mesh(src: str, dst: str, smooth: int, target_faces: int, texture: int 
     m.remove_duplicated_vertices()
     m.remove_degenerate_triangles()
     m.remove_unreferenced_vertices()
+    t = time.time()
+    hidden = remove_hidden_parts(m)
+    floating = remove_floaters(m)
+    if stats is not None:
+        stats.update(hidden_triangles_removed=hidden, floating_triangles_removed=floating,
+                     part_check_seconds=round(time.time() - t, 1))
+    detail = None
+    if texture and normal_map and gaussians is not None:
+        d = o3d.geometry.TriangleMesh(m)
+        d.compute_vertex_normals()
+        detail = (np.asarray(d.vertices).copy(), np.asarray(d.triangles).copy(), np.asarray(d.vertex_normals).copy())
     if smooth:
         m = m.filter_smooth_taubin(number_of_iterations=smooth)
     if target_faces and len(m.triangles) > target_faces:
@@ -752,9 +925,19 @@ def clean_mesh(src: str, dst: str, smooth: int, target_faces: int, texture: int 
     if texture and gaussians is not None:
         import flito_texture
 
-        v2, f2, n2, uv, image = flito_texture.bake(np.asarray(m.vertices), np.asarray(m.triangles),
-                                                   np.asarray(m.vertex_normals), gaussians, size=texture)
-        flito_texture.write_textured_glb(dst, v2, f2, n2, uv, image)
+        vertices, triangles = np.asarray(m.vertices), np.asarray(m.triangles)
+        rgba, camera = None, None
+        if photo and os.path.exists(photo):
+            rgba = np.load(photo).astype(np.float32) / 255
+            camera, fit = input_camera(m, rgba[..., 3])
+            if stats is not None:
+                stats.update(camera=camera.as_dict(), camera_fit_iou=round(fit, 4))
+            if fit < 0.85:  # the model doesn't match the picture's outline well enough to paint from it
+                rgba, camera = None, None
+        v2, f2, n2, uv, image, nmap, tangents = flito_texture.bake(
+            vertices, triangles, np.asarray(m.vertex_normals), gaussians, size=texture, photo=rgba, camera=camera,
+            stats=stats, detail=detail)
+        flito_texture.write_textured_glb(dst, v2, f2, n2, uv, image, normal_map=nmap, tangents=tangents)
         return len(f2)
     mesh = trimesh.Trimesh(np.asarray(m.vertices), np.asarray(m.triangles),
                            vertex_normals=np.asarray(m.vertex_normals), process=False)
@@ -764,6 +947,32 @@ def clean_mesh(src: str, dst: str, smooth: int, target_faces: int, texture: int 
     mesh.export(dst)
     set_matte_material(dst)
     return len(mesh.faces)
+
+
+def face_front(path: str) -> None:
+    """Stand the model up the glTF way: +Y up, front facing +Z. LiTo's frame is +Z up with the input picture's
+    camera on +X, so without this every viewer showed the model lying on its back. Wraps the scene in one node
+    (x->z, z->y: -120 degrees about (1,1,1)); the mesh data is untouched. Marks the node so a second call does nothing."""
+    import struct
+
+    with open(path, "rb") as f:
+        data = f.read()
+    magic, version, _ = struct.unpack_from("<III", data, 0)
+    json_len, json_type = struct.unpack_from("<II", data, 12)
+    doc = json.loads(data[20:20 + json_len])
+    rest = data[20 + json_len:]
+    nodes = doc.setdefault("nodes", [])
+    if any(n.get("name") == "flito_front" for n in nodes):
+        return
+    scene = doc["scenes"][doc.get("scene", 0)]
+    nodes.append({"name": "flito_front", "rotation": [-0.5, -0.5, -0.5, 0.5], "children": scene["nodes"]})
+    scene["nodes"] = [len(nodes) - 1]
+    chunk = json.dumps(doc, separators=(",", ":")).encode()
+    chunk += b" " * (-len(chunk) % 4)
+    out = struct.pack("<III", magic, version, 12 + 8 + len(chunk) + len(rest)) + \
+        struct.pack("<II", len(chunk), json_type) + chunk + rest
+    with open(path, "wb") as f:
+        f.write(out)
 
 
 def set_matte_material(path: str) -> None:
