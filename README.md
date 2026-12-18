@@ -97,41 +97,37 @@ and please [open an issue](https://github.com/kucukkanat/flito-cli/issues) with 
 | Disk | ~20 GB free |
 | Time | The first setup compiles flash-attn, xformers, pytorch3d and torchsparse for your GPU: an hour or more |
 
-**On Windows**, once:
+**On Windows**, a setup wizard walks you through it. The [Windows guide](https://kucukkanat.github.io/flito-cli/windows.html)
+has the same steps with more detail.
 
-1. Install NVIDIA's latest Windows driver.
-2. In an administrator PowerShell, install WSL2 with Ubuntu, restart Windows, and create your Linux user when Ubuntu
-   opens:
+1. **Get Poppet**: on GitHub, *Code → Download ZIP*, and extract it (say to `C:\Poppet`), or `git clone` it.
+2. **Double-click `flito.cmd`** (or run `.\flito.cmd setup` in a terminal). It checks, in order, and offers to fix
+   each one:
+
+   | Step | What it checks | What you may need to do |
+   |---|---|---|
+   | 1 | Windows 10 21H2+ or 11 | Windows Update |
+   | 2 | Virtualization | Turn on VT-x / SVM in the BIOS, if it's off |
+   | 3 | NVIDIA GPU, driver R570+ | Install the driver; the wizard opens NVIDIA's page |
+   | 4 | WSL | Allow the install (administrator prompt), then restart Windows |
+   | 5 | Ubuntu 22.04+ in WSL | Pick a Linux username and password when Ubuntu asks |
+   | 6 | 16 GB of memory for Linux | Say yes to raising it in `.wslconfig` |
+   | 7 | The GPU from inside Linux | Nothing, usually |
+   | 8 | `git` and `curl` in Ubuntu | Nothing: it installs them |
+   | 9 | Line endings of Poppet's files | Nothing: it fixes them |
+
+   After a restart or a driver install, double-click `flito.cmd` again: it picks up where it stopped. Last, it runs
+   Poppet's own setup inside Ubuntu (an hour or more).
+3. **Make a model** from a terminal in the folder. Paths are Windows paths; `*.png` works:
    ```powershell
-   wsl --install -d Ubuntu-24.04
+   .\flito.cmd examples\barbarian.jpg
+   .\flito.cmd C:\pics\*.png -o C:\models\
+   .\flito.cmd doctor
    ```
-3. If Windows has under 32 GB of RAM, give WSL more: create `%UserProfile%\.wslconfig` with these lines, then run
-   `wsl --shutdown`.
-   ```ini
-   [wsl2]
-   memory=20GB
-   ```
-
-Then either work **inside Ubuntu** (fastest; the repo and models live in Linux):
-
-```bash
-git clone https://github.com/kucukkanat/flito-cli && cd flito-cli
-./flito doctor
-./flito examples/barbarian.jpg
-```
-
-or stay **in Windows**, with the repo on a Windows drive, and use `flito.cmd`, which runs the same thing in WSL. It
-turns Windows paths into WSL ones and expands `*.png` itself:
-
-```powershell
-git clone https://github.com/kucukkanat/flito-cli; cd flito-cli
-.\flito.cmd doctor
-.\flito.cmd examples\barbarian.jpg
-.\flito.cmd C:\pics\*.png -o C:\models\
-```
 
 When the repo is on a Windows drive, the 10 GB environment goes in Ubuntu's `~/.cache/poppet` instead of `.flito\`:
-Linux tools are very slow on Windows drives. `.\flito.cmd uninstall` removes it.
+Linux tools are very slow on Windows drives. `.\flito.cmd uninstall` removes it. You can also skip `flito.cmd` and
+work inside Ubuntu, exactly as on Linux below.
 
 **On Linux**, it's the same as on a Mac: clone, then `./flito picture.png`.
 
