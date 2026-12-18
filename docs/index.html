@@ -201,10 +201,10 @@ footer a{color:#fff}
 <pre>git clone https://github.com/kucukkanat/flito-cli
 cd flito-cli</pre></div>
       <div class="step"><h3>Make a model</h3><p>Point it at a picture. It writes the <code>.glb</code> next to it.</p>
-<pre>./flito examples/chick.jpg
-<span class="c"># → examples/chick.glb</span></pre></div>
+<pre>./flito examples/barbarian.jpg
+<span class="c"># → examples/barbarian.glb</span></pre></div>
       <div class="step"><h3>Look at it</h3><p>Open it in Preview or Blender, or drop it on any glTF viewer.</p>
-<pre>open -a Preview examples/chick.glb</pre></div>
+<pre>open -a Preview examples/barbarian.glb</pre></div>
     </div>
   </div>
 </section>
@@ -311,7 +311,7 @@ cd flito-cli</pre></div>
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-fetch('showcase/showcase.json').then(r => r.json()).then(items => {
+fetch('showcase/showcase.json', { cache: 'no-cache' })  // re-check it, so a gallery change shows at once.then(r => r.json()).then(items => {
   const grid = document.getElementById('galleryGrid');
   grid.innerHTML = items.map(it => `
     <article class="item">
