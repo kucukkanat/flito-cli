@@ -100,7 +100,8 @@ def hushed(verbose: bool):
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="flito",
-        description="Turn one picture of an object or character into a 3D model (.glb), on an Apple-silicon Mac.",
+        description="Turn one picture of an object or character into a 3D model (.glb), on an Apple-silicon Mac or on "
+                    "Linux (or Windows through WSL2) with an NVIDIA GPU.",
         epilog=(
             "examples:\n"
             "  ./flito chick.jpg                     # → chick.glb next to the image\n"
@@ -111,7 +112,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "\n"
             "other commands:\n"
             "  ./flito setup       install everything now (the first run does this anyway)\n"
-            "  ./flito doctor      check this Mac and the install\n"
+            "  ./flito doctor      check this machine and the install\n"
             "  ./flito uninstall   remove everything flito downloaded\n"
             "\n"
             "Best input: one object, whole and centred, on a plain background, seen from the front."
@@ -183,6 +184,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 # On Apple silicon the GPU's memory is locked in RAM: macOS can't swap it out. If PyTorch and MLX together hold
 # too much of it, macOS can't even run its own watchdog and the Mac kernel-panics and reboots. So flito caps both
 # libraries, checks free memory before it starts, and watches it while it runs, stopping itself cleanly first.
+# On Linux the GPU has its own memory, but the mesh stage loads the whole checkpoint into RAM, and under WSL2 the
+# RAM is a slice of the Windows machine's: the same checks watch it there.
 # ---------------------------------------------------------------------------------------------------------------
 
 STOP_BELOW_PERCENT = int(os.environ.get("FLITO_STOP_BELOW_PERCENT", 10))  # macOS's "memory free" level to stop at
@@ -216,13 +219,33 @@ def _sysctl_int(name: str) -> int | None:
     return None
 
 
+def _meminfo_kb(name: str) -> int | None:
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith(name + ":"):
+                    return int(line.split()[1])
+    except OSError:
+        pass
+    return None
+
+
 def total_memory_bytes() -> int:
-    return _sysctl_int("hw.memsize") or 16 * 2**30
+    if sys.platform == "darwin":
+        return _sysctl_int("hw.memsize") or 16 * 2**30
+    kb = _meminfo_kb("MemTotal")
+    return kb * 1024 if kb else 16 * 2**30
 
 
 def free_memory_percent() -> int | None:
-    """macOS's own estimate of free memory, 0-100 (what Activity Monitor's memory pressure is based on)."""
-    return _sysctl_int("kern.memorystatus_level")
+    """How much memory is free, 0-100: macOS's own estimate (what Activity Monitor's memory pressure is based on), or
+    Linux's MemAvailable (what can be had without swapping)."""
+    if sys.platform == "darwin":
+        return _sysctl_int("kern.memorystatus_level")
+    total, available = _meminfo_kb("MemTotal"), _meminfo_kb("MemAvailable")
+    if not total or available is None:
+        return None
+    return int(100 * available / total)
 
 
 def check_memory_before_start(skip: bool) -> None:
@@ -249,7 +272,7 @@ def start_memory_guard() -> None:
             if level is not None and level <= STOP_BELOW_PERCENT:
                 sys.__stderr__.write(
                     f"\n{RED}✖ Stopped: memory nearly full ({level}% free, during {STAGE['name']}). "
-                    f"Stopping before macOS freezes.{OFF}\n"
+                    f"Stopping before the {'Mac' if sys.platform == 'darwin' else 'machine'} freezes.{OFF}\n"
                     f"  {DIM}Close other apps, or try --fast.{OFF}\n")
                 sys.__stderr__.flush()
                 os._exit(75)
@@ -278,7 +301,10 @@ def release_memory() -> None:
     try:
         import torch
 
-        torch.mps.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        elif torch.backends.mps.is_available():
+            torch.mps.empty_cache()
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -287,6 +313,15 @@ def release_memory() -> None:
         mx.clear_cache()
     except Exception:  # noqa: BLE001
         pass
+
+
+def gpu_memory_gb() -> tuple[float, float]:
+    """(held by the driver, in use by tensors), in GB, for the debugging output."""
+    import torch
+
+    if torch.cuda.is_available():
+        return torch.cuda.memory_reserved() / 2**30, torch.cuda.memory_allocated() / 2**30
+    return torch.mps.driver_allocated_memory() / 2**30, torch.mps.current_allocated_memory() / 2**30
 
 
 def offload_unused_denoisers(slot) -> None:
@@ -457,8 +492,11 @@ def run(args: argparse.Namespace) -> dict:
             if m["spz"]:
                 print(f"  {DIM}+ {shorten(m['spz'])}{OFF}", file=sys.stderr)
         per = f", {total / len(models):.0f}s per picture" if len(models) > 1 else ""
-        print(f"  {DIM}{total:.0f}s in all{per}. Open one: open -a Preview {shorten(models[0]['glb'])}   "
-              f"(or drop it on gltf-viewer.donmccurdy.com){OFF}", file=sys.stderr)
+        if sys.platform == "darwin":
+            how = f"open -a Preview {shorten(models[0]['glb'])}   (or drop it on gltf-viewer.donmccurdy.com)"
+        else:
+            how = "drop it on gltf-viewer.donmccurdy.com, or open it in Blender"
+        print(f"  {DIM}{total:.0f}s in all{per}. Open one: {how}{OFF}", file=sys.stderr)
     return result
 
 
@@ -627,7 +665,8 @@ def stage_generate(args: argparse.Namespace) -> None:
 
     device = demo._auto_device()
     if device.type == "cpu":
-        fail("No Apple GPU found (PyTorch MPS is unavailable).", "flito needs an Apple-silicon Mac.")
+        fail("No GPU found: PyTorch sees neither an Apple GPU (MPS) nor an NVIDIA one (CUDA).",
+             "flito needs an Apple-silicon Mac, or an NVIDIA GPU on Linux or WSL2. ./flito doctor checks the machine.")
     slot = load_slot(args, demo, device)
     demo.model_slots["a"] = slot
     offload_unused_denoisers(slot)
@@ -692,13 +731,16 @@ def stage_generate(args: argparse.Namespace) -> None:
             captured.clear()
             release_memory()
             if os.environ.get("FLITO_PROFILE_MEMORY"):
-                import mlx.core as mx
+                driver_gb, alloc_gb = gpu_memory_gb()
+                line = f"[try {attempt + 1}] free {free_memory_percent()}%  torch driver {driver_gb:.1f} GB  alloc {alloc_gb:.1f} GB"
+                try:
+                    import mlx.core as mx
 
-                sys.__stderr__.write(f"[try {attempt + 1}] free {free_memory_percent()}%  torch driver "
-                                     f"{torch.mps.driver_allocated_memory() / 2**30:.1f} GB  alloc "
-                                     f"{torch.mps.current_allocated_memory() / 2**30:.1f} GB  mlx active "
-                                     f"{mx.get_active_memory() / 2**30:.1f} GB cache {mx.get_cache_memory() / 2**30:.1f} GB  "
-                                     f"lowest so far {LOWEST_FREE['percent']}%\n")
+                    line += (f"  mlx active {mx.get_active_memory() / 2**30:.1f} GB "
+                             f"cache {mx.get_cache_memory() / 2**30:.1f} GB")
+                except ImportError:
+                    pass
+                sys.__stderr__.write(f"{line}  lowest so far {LOWEST_FREE['percent']}%\n")
             if attempt == 1 and args.tries_default and args.tries > 2:
                 agreement = flito_view.shape_distance(shapes[0], shapes[1])
                 if agreement < AGREE_DISTANCE and not os.environ.get("FLITO_NO_EARLY_STOP"):
@@ -776,24 +818,27 @@ def stage_mesh(args: argparse.Namespace) -> None:
     import torch
 
     gpu = demo._auto_device()
-    chunked_sparse_convs()
-    chunked_attention()
+    if gpu.type == "mps":
+        # Workarounds for the Mac's GPU, where PyTorch has no fused attention or sparse-convolution kernels. On CUDA
+        # the demo uses flash attention and spconv, which don't build the huge temporaries these avoid.
+        chunked_sparse_convs()
+        chunked_attention()
 
-    # PyTorch keeps freed GPU blocks cached for reuse, and they still count against macOS: hand them back whenever
-    # more than 1.5 GB sits idle.
-    def trim_cache(module, inputs, output):
-        if torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory() > 1.5 * 2**30:
-            torch.mps.empty_cache()
+        # PyTorch keeps freed GPU blocks cached for reuse, and they still count against macOS: hand them back
+        # whenever more than 1.5 GB sits idle.
+        def trim_cache(module, inputs, output):
+            if torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory() > 1.5 * 2**30:
+                torch.mps.empty_cache()
 
-    torch.nn.modules.module.register_module_forward_hook(trim_cache)
+        torch.nn.modules.module.register_module_forward_hook(trim_cache)
     if os.environ.get("FLITO_PROFILE_MEMORY"):
         last = {"gb": 0.0}
 
         def hook(module, inputs, output):
-            gb = torch.mps.driver_allocated_memory() / 2**30
+            gb, alloc_gb = gpu_memory_gb()
             if abs(gb - last["gb"]) > 0.25:
                 sys.__stderr__.write(f"[mem] {type(module).__name__:28s} driver {gb:5.1f} GB  "
-                                     f"alloc {torch.mps.current_allocated_memory() / 2**30:5.1f} GB  "
+                                     f"alloc {alloc_gb:5.1f} GB  "
                                      f"free {free_memory_percent()}%\n")
                 last["gb"] = gb
 
@@ -830,8 +875,9 @@ def stage_mesh(args: argparse.Namespace) -> None:
     mesh_load = time.time() - t
     out.done(f"mesh decoder ready in {mesh_load:.0f}s")
     if args.verbose:
-        sys.stderr.write(f"{DIM}GPU before the mesh: PyTorch {torch.mps.current_allocated_memory() / 2**30:.1f} GB "
-                         f"(driver {torch.mps.driver_allocated_memory() / 2**30:.1f} GB), "
+        driver_gb, alloc_gb = gpu_memory_gb()
+        sys.stderr.write(f"{DIM}GPU before the mesh: PyTorch {alloc_gb:.1f} GB "
+                         f"(driver {driver_gb:.1f} GB), "
                          f"free {free_memory_percent()}%{OFF}\n")
 
     # ---- every mesh, on the GPU ----------------------------------------------------------------------------
@@ -1190,6 +1236,8 @@ def set_matte_material(path: str) -> None:
 
 def memory_hint(message: str) -> str | None:
     if "out of memory" in message.lower():
+        if "cuda" in message.lower():
+            return "The GPU ran out of memory: close other programs using it, or try --fast."
         return "Close other apps, or try --fast. 16 GB is the practical minimum."
     return None
 

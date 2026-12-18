@@ -186,7 +186,7 @@ footer a{color:#fff}
         <tr><td><b>Mesh</b></td><td>~1M triangles, 30–40 MB, crumbs and floaters</td><td>Cleaned, ~200k triangles, ~10 MB with textures</td></tr>
       </tbody>
     </table></div>
-    <p style="margin-top:18px;font-size:15px"><b>Pick Poppet</b> for a clean <code>.glb</code> from one picture on a Mac, in one command, that opens right in any viewer. <b>Pick Apple's demo</b> on Linux with an NVIDIA GPU, to compare checkpoints side by side, or for its experimental PBR meshes.</p>
+    <p style="margin-top:18px;font-size:15px"><b>Pick Poppet</b> for a clean <code>.glb</code> from one picture on a Mac, in one command, that opens right in any viewer. <b>Pick Apple's demo</b> to compare checkpoints side by side, or for its experimental PBR meshes.</p>
   </div>
 </section>
 
@@ -266,8 +266,9 @@ cd flito-cli</pre></div>
         <li>Apple's command line tools (<code>xcode-select --install</code>)</li>
         <li>Internet on the first run, for the code and model downloads</li>
       </ul>
+      <p style="font-size:15px;margin-top:14px"><b>Windows or Linux?</b> With an NVIDIA RTX 30-series GPU or newer, Poppet runs on Linux, and on Windows through WSL2 with <code>flito.cmd</code>. It's new and experimental: see the <a href="https://github.com/kucukkanat/flito-cli#windows-and-linux-experimental">setup steps</a>.</p>
       <h3 style="margin-top:26px">Housekeeping</h3>
-<pre>./flito doctor      <span class="c"># check this Mac and the install</span>
+<pre>./flito doctor      <span class="c"># check this machine and the install</span>
 ./flito setup       <span class="c"># install now instead of on first use</span>
 ./flito uninstall   <span class="c"># remove everything it downloaded</span></pre>
     </div>
@@ -281,6 +282,7 @@ cd flito-cli</pre></div>
     <details><summary>What pictures work best?</summary><p>One object or character, whole and centred, on a plain background, seen from the front or at a slight angle. Stylized characters and props work well. FLiTo was trained mostly on objects, so realistic people and animals come out weaker.</p></details>
     <details><summary>Can I give it several pictures of the same thing?</summary><p>Not yet. FLiTo builds the model from one picture and guesses the sides and back. To compare, run it on a few pictures and keep the best result.</p></details>
     <details><summary>It ran out of memory.</summary><p>Close other apps (browsers especially) and try <code>--fast</code>. The run stopped on purpose: Poppet caps the GPU memory it may use, checks free memory before it starts, watches it while it runs and runs one job at a time. On a Mac the GPU's memory can't be swapped out, so going past those limits can freeze macOS and force a reboot.</p></details>
+    <details><summary>Does it run on Windows?</summary><p>Experimentally, yes, with an NVIDIA GPU (RTX 30-series or newer, driver R570+). Apple's FLiTo only runs on Macs and on Linux with NVIDIA, so on Windows Poppet runs inside WSL2: install Ubuntu with <code>wsl --install -d Ubuntu-24.04</code>, then run <code>.\flito.cmd picture.png</code> from the repo. The first setup compiles CUDA code for your GPU and takes an hour or more. The <a href="https://github.com/kucukkanat/flito-cli#windows-and-linux-experimental">README</a> has every step.</p></details>
     <details><summary>Does it install anything on my system?</summary><p>No. Everything lives in <code>.flito/</code> inside the repo: pixi, Apple's code at a pinned commit, the Python environment, the weights and the caches. <code>./flito uninstall</code> or deleting that folder removes it all.</p></details>
     <details><summary>Can I use the models commercially?</summary><p>Check the licenses first. Poppet's own code is MIT, but Apple's FLiTo weights are released under the Apple Machine Learning Research Model license (research use), and the default background remover, BRIA RMBG-2.0, is non-commercial. Pass a transparent PNG to skip background removal.</p></details>
     <details><summary>Is this made by Apple?</summary><p>No. Poppet is an independent, unofficial wrapper. FLiTo and the code it runs are by Apple's machine learning research team; see their <a href="https://github.com/apple-aiml-research/ml-flito">repository</a> and <a href="https://huggingface.co/apple/FLiTo">model card</a>.</p></details>

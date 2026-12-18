@@ -6,7 +6,8 @@
 
 <p align="center">
   <b>One picture in. One 3D model out.</b><br>
-  A friendly command-line tool for Apple's <a href="https://huggingface.co/apple/FLiTo">FLiTo</a> image-to-3D model, on your Mac.
+  A friendly command-line tool for Apple's <a href="https://huggingface.co/apple/FLiTo">FLiTo</a> image-to-3D model, on your Mac.<br>
+  <sub>Also on Windows (WSL2) and Linux with an NVIDIA GPU, <a href="#windows-and-linux-experimental">experimental</a>.</sub>
 </p>
 
 <p align="center">
@@ -81,6 +82,64 @@ What the output looks like:
 
 `./flito doctor` checks all of this for you.
 
+## Windows and Linux (experimental)
+
+Apple's FLiTo has no Windows version. It does run on Linux with an NVIDIA GPU, and Windows runs Linux through
+WSL2, so that is how Poppet runs on Windows. **This is new and hasn't been run end to end yet:** expect rough edges,
+and please [open an issue](https://github.com/kucukkanat/flito-cli/issues) with the output of `doctor` if it breaks.
+
+| | |
+|---|---|
+| GPU | NVIDIA RTX 30-series or newer (compute capability 8.0+), with enough memory for the model; 16 GB or more is the safe bet |
+| Driver | NVIDIA R570 or newer (CUDA 12.8). On Windows, install the **Windows** driver; WSL2 uses it, don't install one inside Linux |
+| Linux | x86-64, glibc 2.35+ (Ubuntu 22.04 or 24.04), `git` and `curl` |
+| Memory | 16 GB for Linux; WSL2 gets half of Windows' RAM by default (see below) |
+| Disk | ~20 GB free |
+| Time | The first setup compiles flash-attn, xformers, pytorch3d and torchsparse for your GPU: an hour or more |
+
+**On Windows**, once:
+
+1. Install NVIDIA's latest Windows driver.
+2. In an administrator PowerShell, install WSL2 with Ubuntu, restart Windows, and create your Linux user when Ubuntu
+   opens:
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+3. If Windows has under 32 GB of RAM, give WSL more: create `%UserProfile%\.wslconfig` with these lines, then run
+   `wsl --shutdown`.
+   ```ini
+   [wsl2]
+   memory=20GB
+   ```
+
+Then either work **inside Ubuntu** (fastest; the repo and models live in Linux):
+
+```bash
+git clone https://github.com/kucukkanat/flito-cli && cd flito-cli
+./flito doctor
+./flito examples/barbarian.jpg
+```
+
+or stay **in Windows**, with the repo on a Windows drive, and use `flito.cmd`, which runs the same thing in WSL. It
+turns Windows paths into WSL ones and expands `*.png` itself:
+
+```powershell
+git clone https://github.com/kucukkanat/flito-cli; cd flito-cli
+.\flito.cmd doctor
+.\flito.cmd examples\barbarian.jpg
+.\flito.cmd C:\pics\*.png -o C:\models\
+```
+
+When the repo is on a Windows drive, the 10 GB environment goes in Ubuntu's `~/.cache/poppet` instead of `.flito\`:
+Linux tools are very slow on Windows drives. `.\flito.cmd uninstall` removes it.
+
+**On Linux**, it's the same as on a Mac: clone, then `./flito picture.png`.
+
+What changes from the Mac: PyTorch runs on CUDA with Apple's own Linux setup (flash attention, spconv) instead of MLX
+and Metal, so the Mac's memory workarounds are off. The tries, clean-up, texture baking and orientation are the same
+code. If your GPU isn't an 8.x, 9.0 or 10.0 one (an RTX 50 is 12.0), setup adds its compute capability to the CUDA
+build for you.
+
 ## Options
 
 ```text
@@ -116,7 +175,7 @@ Each model is downloaded the first time you use it, about 4 GB each.
 
 ```bash
 ./flito setup       # install now instead of on the first run
-./flito doctor      # check this Mac and the install
+./flito doctor      # check this machine and the install
 ./flito uninstall   # delete everything flito downloaded (.flito/)
 ./flito --help
 ```
@@ -171,8 +230,8 @@ Mac, and what the finished file looks like.
 **Why pick Poppet:** you want a usable `.glb` from a picture on a Mac with one command, that opens correctly in
 any viewer, keeps the picture's detail, and won't take the machine down.
 
-**When to use Apple's demo instead:** you're on Linux with an NVIDIA GPU, you want to compare checkpoints and
-samplers side by side, or you want its experimental PBR-material mesh. And if you need speed over polish,
+**When to use Apple's demo instead:** you want to compare checkpoints and samplers side by side, or you want its
+experimental PBR-material mesh. And if you need speed over polish,
 `--tries 1 --texture 0` brings Poppet close to the demo's output in about 2 minutes.
 
 ## Getting good results
@@ -188,7 +247,7 @@ samplers side by side, or you want its experimental PBR-material mesh. And if yo
 
 `./flito` is a small bash script. On first use it:
 
-1. checks the Mac (Apple silicon, macOS 14+, command line tools);
+1. checks the machine (a Mac: Apple silicon, macOS 14+, command line tools; Linux: an NVIDIA GPU and driver R570+);
 2. downloads [pixi](https://pixi.sh) 0.82.0 into `.flito/bin`;
 3. clones [apple-aiml-research/ml-flito](https://github.com/apple-aiml-research/ml-flito) at a pinned commit into
    `.flito/ml-flito`;
@@ -346,6 +405,10 @@ flito-cli/
 | `Apple's command line tools are missing` | `xcode-select --install`, then run again. |
 | Setup stopped halfway | Run the same command again: every step resumes or is skipped once done. |
 | Something is badly broken | `./flito uninstall && ./flito setup` starts clean. |
+| `No NVIDIA GPU found` / `nvidia-smi can't see a GPU` (WSL2) | Install or update NVIDIA's **Windows** driver, then `wsl --shutdown` and try again. |
+| `WSL has no Linux distribution set up yet` | `wsl --install -d Ubuntu-24.04`, open Ubuntu once to create your user. |
+| `$'\r': command not found` (WSL2) | The repo was cloned with Windows line endings before `.gitattributes` existed. Clone it again. |
+| Linux setup fails while compiling | Usually memory: give WSL more (`.wslconfig`), close other programs, run `./flito setup` again. |
 | You want to see what the model is doing | Add `-v`. |
 
 ## Licenses

@@ -1,17 +1,25 @@
 #!/usr/bin/env bash
 #
-# flito — one picture in, one 3D model (.glb) out, on an Apple-silicon Mac.
+# flito — one picture in, one 3D model (.glb) out, on an Apple-silicon Mac or on Linux with an NVIDIA GPU
+# (including Windows through WSL2: see flito.cmd).
 #
 #   ./flito image.png                 # writes image.glb next to the image
 #   ./flito image.png -o model.glb    # pick the output path
 #   ./flito --help                    # everything else
 #
-# The first run installs everything it needs into .flito/ inside this repo (about 10 GB, 15-20 minutes):
+# The first run installs everything it needs into .flito/ inside this repo (about 10 GB; 15-20 minutes on a Mac,
+# an hour or more on Linux, which compiles its CUDA extensions):
 # pixi, Apple's ml-flito code at a pinned commit, its Python environment, and the model weights.
 # Nothing is installed system-wide; `./flito uninstall` (or deleting .flito/) removes it all.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OS="$(uname -s)"
+# Under WSL with the repo on a Windows drive (/mnt/c/...), the environment goes in the Linux file system instead:
+# 10 GB of small files on a Windows drive is very slow, and pixi needs Linux file permissions.
+if [[ -z "${FLITO_HOME:-}" && "$OS" == "Linux" && "$REPO_DIR" == /mnt/* ]]; then
+  FLITO_HOME="$HOME/.cache/poppet"
+fi
 FLITO_HOME="${FLITO_HOME:-$REPO_DIR/.flito}"
 
 PIXI_VERSION="0.82.0"
@@ -37,8 +45,17 @@ die()  { printf '%s\n' "${C_RED}✖ $*${C_OFF}" >&2; exit 1; }
 # ---------------------------------------------------------------------------------------------------------------
 # Checks
 # ---------------------------------------------------------------------------------------------------------------
+is_wsl() { [[ "$OS" == "Linux" ]] && grep -qi microsoft /proc/version 2>/dev/null; }
+
 check_machine() {
-  [[ "$(uname -s)" == "Darwin" ]] || die "flito runs on macOS with Apple silicon (this is $(uname -s))."
+  case "$OS" in
+    Darwin) check_mac ;;
+    Linux) check_linux ;;
+    *) die "flito runs on an Apple-silicon Mac, or on Linux (or Windows through WSL2) with an NVIDIA GPU; this is $OS." ;;
+  esac
+}
+
+check_mac() {
   [[ "$(uname -m)" == "arm64" ]] || die "flito needs an Apple-silicon Mac (M1 or newer); this one is $(uname -m)."
   local major
   major="$(sw_vers -productVersion | cut -d. -f1)"
@@ -48,6 +65,23 @@ check_machine() {
   xcode-select -p >/dev/null 2>&1 || die "Apple's command line tools are missing (setup compiles one package). Run: xcode-select --install"
 }
 
+# Apple's Linux environment: CUDA 12.8 (driver R570 or newer), glibc 2.35 or newer (Ubuntu 22.04+), x86-64.
+gpu_query() { nvidia-smi --query-gpu="$1" --format=csv,noheader 2>/dev/null | head -1 | sed 's/^ *//;s/ *$//'; }
+
+check_linux() {
+  [[ "$(uname -m)" == "x86_64" ]] || die "On Linux, flito needs an x86-64 machine (this one is $(uname -m))."
+  local driver_hint="Install NVIDIA's driver R570 or newer"
+  is_wsl && driver_hint="Install NVIDIA's Windows driver R570 or newer on Windows itself (not inside WSL), then run: wsl --shutdown"
+  command -v nvidia-smi >/dev/null || die "No NVIDIA GPU found (nvidia-smi is missing). flito needs an NVIDIA GPU on Linux. $driver_hint."
+  local driver; driver="$(gpu_query driver_version)"
+  [[ -n "$driver" ]] || die "nvidia-smi can't see a GPU. $driver_hint."
+  (( ${driver%%.*} >= 570 )) || die "The NVIDIA driver is $driver; flito needs R570 or newer (for CUDA 12.8). $driver_hint."
+  local glibc; glibc="$(ldd --version 2>/dev/null | head -1 | grep -oE '[0-9]+\.[0-9]+$' || echo 0.0)"
+  (( ${glibc%%.*} > 2 || ${glibc#*.} >= 35 )) || die "glibc $glibc is too old; flito needs 2.35 or newer (Ubuntu 22.04 or newer)."
+  command -v git >/dev/null || die "git is missing. Run: sudo apt install -y git"
+  command -v curl >/dev/null || die "curl is missing. Run: sudo apt install -y curl"
+}
+
 # ---------------------------------------------------------------------------------------------------------------
 # Install (idempotent; each step is skipped when already done)
 # ---------------------------------------------------------------------------------------------------------------
@@ -55,7 +89,9 @@ install_pixi() {
   if [[ -x "$PIXI" && "$("$PIXI" --version 2>/dev/null)" == "pixi $PIXI_VERSION" ]]; then return; fi
   say "Installing pixi $PIXI_VERSION into ${FLITO_HOME/#$HOME/~}/bin"
   mkdir -p "$FLITO_HOME/bin"
-  local url="https://github.com/prefix-dev/pixi/releases/download/v$PIXI_VERSION/pixi-aarch64-apple-darwin.tar.gz"
+  local target="aarch64-apple-darwin"
+  [[ "$OS" == "Linux" ]] && target="x86_64-unknown-linux-musl"
+  local url="https://github.com/prefix-dev/pixi/releases/download/v$PIXI_VERSION/pixi-$target.tar.gz"
   curl -fsSL --retry 3 "$url" | tar -xz -C "$FLITO_HOME/bin" pixi || die "Could not download pixi from $url"
   chmod +x "$PIXI"
 }
@@ -71,10 +107,28 @@ install_mlflito() {
   git -C "$MLFLITO_DIR" submodule --quiet update --init --recursive --depth 1
 }
 
+# Apple compiles the CUDA extensions for A100, H100 and B200 (compute capability 8.0, 9.0, 10.0; code for 8.0 also
+# runs on any 8.x GPU, such as RTX 30 and 40 cards). Any other GPU, such as an RTX 50 (12.0), is added to the list.
+add_gpu_arch() {
+  local cap; cap="$(gpu_query compute_cap)"
+  [[ "$cap" =~ ^[0-9]+\.[0-9]+$ ]] || die "Can't read the GPU's compute capability from nvidia-smi."
+  case "$cap" in 8.*|9.0|10.0) return ;; esac
+  (( ${cap%%.*} >= 8 )) || die "This GPU (compute capability $cap) is too old: flito needs an RTX 30-series or newer."
+  note "Adding this GPU's compute capability ($cap) to the CUDA build"
+  sed -i -E "s/^TORCH_CUDA_ARCH_LIST = \"8\.0;9\.0;10\.0\"/TORCH_CUDA_ARCH_LIST = \"8.0;9.0;10.0;$cap\"/" "$MLFLITO_DIR/pyproject.toml"
+}
+
 install_env() {
   [[ -f "$STAMP" ]] && return
-  say "Building the Python environment (about 10 minutes, once)"
-  note "Python 3.11, PyTorch, MLX and friends, pinned by ml-flito's pixi.lock"
+  if [[ "$OS" == "Linux" ]]; then
+    add_gpu_arch
+    say "Building the Python environment (an hour or more, once)"
+    note "Python 3.11, PyTorch and CUDA 12.8 pinned by ml-flito's pixi.lock, then flash-attn, xformers, pytorch3d and"
+    note "torchsparse compiled for this GPU. Leave it running; a later run picks up where this one stopped."
+  else
+    say "Building the Python environment (about 10 minutes, once)"
+    note "Python 3.11, PyTorch, MLX and friends, pinned by ml-flito's pixi.lock"
+  fi
   (cd "$MLFLITO_DIR" && "$PIXI" install -e infer --locked) || die "pixi install failed (see above)."
   (cd "$MLFLITO_DIR" && "$PIXI" run --as-is -e infer post-install) || die "ml-flito's post-install step failed (see above)."
   touch "$STAMP"
@@ -108,10 +162,12 @@ run_python() {
   # PyTorch's own default is 1.7x that).
   # GPU memory is locked in RAM on Apple silicon: never lift this cap (a ratio of 0.0 means "no limit" and can
   # starve macOS into a kernel panic). Over the cap, flito stops with an out-of-memory message instead.
-  export PYTORCH_MPS_HIGH_WATERMARK_RATIO="${PYTORCH_MPS_HIGH_WATERMARK_RATIO:-1.0}"
-  export PYTORCH_MPS_LOW_WATERMARK_RATIO="${PYTORCH_MPS_LOW_WATERMARK_RATIO:-0.8}"
-  # The mesh decoder uses a few ops the Mac GPU lacks; run those on the CPU (must be set before torch loads).
-  export PYTORCH_ENABLE_MPS_FALLBACK=1
+  if [[ "$OS" == "Darwin" ]]; then
+    export PYTORCH_MPS_HIGH_WATERMARK_RATIO="${PYTORCH_MPS_HIGH_WATERMARK_RATIO:-1.0}"
+    export PYTORCH_MPS_LOW_WATERMARK_RATIO="${PYTORCH_MPS_LOW_WATERMARK_RATIO:-0.8}"
+    # The mesh decoder uses a few ops the Mac GPU lacks; run those on the CPU (must be set before torch loads).
+    export PYTORCH_ENABLE_MPS_FALLBACK=1
+  fi
   export PYTHONWARNINGS="${PYTHONWARNINGS:-ignore}"
   export FLITO_MLFLITO_DIR="$MLFLITO_DIR"
   export FLITO_CALLER_CWD="$PWD"
@@ -147,11 +203,25 @@ case "${1:-}" in
     usage_short; exit 2 ;;
   setup )
     ensure_installed
-    say "Ready. Try: ./flito examples/chick.jpg" ;;
+    say "Ready. Try: ./flito examples/barbarian.jpg" ;;
   doctor )
     check_machine
-    say "macOS $(sw_vers -productVersion) on $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB memory"
-    (( $(sysctl -n hw.memsize) / 1073741824 >= 16 )) || note "Under 16 GB: use --fast and close other apps."
+    if [[ "$OS" == "Darwin" ]]; then
+      say "macOS $(sw_vers -productVersion) on $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB memory"
+      (( $(sysctl -n hw.memsize) / 1073741824 >= 16 )) || note "Under 16 GB: use --fast and close other apps."
+    else
+      mem_gb=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1048576 ))
+      say "$( (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME") || uname -sr)$(is_wsl && echo " (WSL2)"), ${mem_gb} GB memory"
+      say "GPU: $(gpu_query name), $(gpu_query memory.total), compute capability $(gpu_query compute_cap), driver $(gpu_query driver_version)"
+      if (( mem_gb < 16 )); then
+        if is_wsl; then
+          note "Under 16 GB for WSL: give it more in %UserProfile%\.wslconfig ([wsl2] memory=20GB), then: wsl --shutdown"
+        else
+          note "Under 16 GB: use --fast and close other apps."
+        fi
+      fi
+      [[ "$REPO_DIR" == /mnt/* ]] && note "The repo is on a Windows drive; the environment lives in ${FLITO_HOME/#$HOME/~} instead."
+    fi
     [[ -x "$PIXI" ]] && say "pixi: $("$PIXI" --version)" || note "pixi: not installed yet (./flito setup)"
     [[ -f "$STAMP" ]] && say "environment: ready" || note "environment: not built yet (./flito setup)"
     [[ -d "$FLITO_HOME" ]] && say "disk used: $(du -sh "$FLITO_HOME" 2>/dev/null | cut -f1) in ${FLITO_HOME/#$HOME/~}"
