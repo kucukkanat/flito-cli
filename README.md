@@ -93,9 +93,9 @@ What the output looks like:
 | `-o PATH` | Where to write the `.glb` (default: next to the picture). |
 | `--fast` | FLiTo 1-step: quicker, a bit rougher. |
 | *(default)* | FLiTo 4-step: the balance. |
-| `--best` | The LiTo teacher, 25 steps: a little cleaner, about 14 minutes per picture on an M3 Pro. |
+| `--best` | The LiTo teacher, 25 steps: much slower (10–15 minutes per picture on an M3 Pro). |
 | `--faces N` | Simplify the mesh to about N triangles (default 200,000; `0` keeps all, often 1–2 million). |
-| `--smooth N` | Taubin smoothing passes against the decoder's stair-steps (default 50; `0` turns it off). |
+| `--smooth N` | Taubin smoothing passes on the mesh (default 50; `0` turns it off). |
 | `--raw` | The decoder's mesh exactly as it comes out (same as `--faces 0 --smooth 0`; 40–75 MB). |
 | `--splat` | Also write the Gaussian splat as `.spz` (view it with [Spark](https://sparkjs.dev) or [SuperSplat](https://superspl.at/editor)). |
 | `--no-color-mesh` | Geometry only, no vertex colours. |
@@ -143,7 +143,6 @@ done
 - **One subject, whole and centred**, on a plain background, seen from the front or a slight angle.
 - **Stylized characters and props work best.** FLiTo was trained mostly on objects (Objaverse), so realistic people and
   animals come out weaker.
-- **Chunky shapes beat thin ones.** Solid props (chests, books, chunky characters) come out clean. Thin wings, horns and spikes tend to break up, as on the dragon above.
 - **The sides and back are guessed.** Only one picture goes in, so whatever the picture doesn't show is invented.
 - **Already cut out?** Pass a transparent PNG and background removal is skipped. That's also how you avoid the
   non-commercial background-removal model (see [Licenses](#licenses)).
@@ -194,7 +193,7 @@ Don't set `PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.0`: it removes the cap, and PyTorc
 failure". `PYTORCH_ENABLE_MPS_FALLBACK=1` runs the few mesh operations the Mac GPU lacks on the CPU, and the demo's
 warm-up runs are skipped.
 
-The raw mesh comes out with visible stair-steps from the decoder's voxel cells and 1–2 million triangles (40–75 MB).
+The raw mesh comes out with 1–2 million triangles (40–75 MB).
 By default flito smooths it and simplifies it to about 200,000 triangles (about 5 MB). Pass `--raw` to keep it as is.
 
 Everything it downloads stays in `.flito/`, including the PyTorch, Hugging Face and background-removal caches. Set

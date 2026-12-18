@@ -209,9 +209,9 @@ cd flito-cli</pre></div>
         <tbody>
           <tr><td><code>-o PATH</code></td><td>Where to write the <code>.glb</code>. Default: next to the picture.</td></tr>
           <tr><td><code>--fast</code></td><td>1-step model. Quicker, a bit rougher.</td></tr>
-          <tr><td><code>--best</code></td><td>The 25-step teacher model. A little cleaner, about 14 minutes.</td></tr>
+          <tr><td><code>--best</code></td><td>The 25-step teacher model. Much slower, 10–15 minutes.</td></tr>
           <tr><td><code>--faces N</code></td><td>Simplify to about N triangles. Default 200,000; <code>0</code> keeps all.</td></tr>
-          <tr><td><code>--smooth N</code></td><td>Smoothing passes against stair-steps. Default 50; <code>0</code> is off.</td></tr>
+          <tr><td><code>--smooth N</code></td><td>Smoothing passes on the mesh. Default 50; <code>0</code> is off.</td></tr>
           <tr><td><code>--raw</code></td><td>The decoder's mesh as is: 1–2 million triangles.</td></tr>
           <tr><td><code>--splat</code></td><td>Also write the Gaussian splat as <code>.spz</code>.</td></tr>
           <tr><td><code>--no-color-mesh</code></td><td>Geometry only, no vertex colours.</td></tr>
@@ -247,7 +247,7 @@ for f in pics/*.png; do ./flito "$f" --json -q; done</pre>
   <div class="wrap">
     <div class="kicker">FAQ</div>
     <h2>Good to know</h2>
-    <details><summary>What pictures work best?</summary><p>One object or character, whole and centred, on a plain background, seen from the front or at a slight angle. Chunky, stylized characters and props work best; thin wings, horns and spikes tend to break up. FLiTo was trained mostly on objects, so realistic people and animals come out weaker.</p></details>
+    <details><summary>What pictures work best?</summary><p>One object or character, whole and centred, on a plain background, seen from the front or at a slight angle. Stylized characters and props work well. FLiTo was trained mostly on objects, so realistic people and animals come out weaker.</p></details>
     <details><summary>Can I give it several pictures of the same thing?</summary><p>Not yet. FLiTo builds the model from one picture and guesses the sides and back. To compare, run it on a few pictures and keep the best result.</p></details>
     <details><summary>It ran out of memory.</summary><p>Close other apps (browsers especially) and try <code>--fast</code>. The run stopped on purpose: Poppet caps the GPU memory it may use, checks free memory before it starts, watches it while it runs and runs one job at a time. On a Mac the GPU's memory can't be swapped out, so going past those limits can freeze macOS and force a reboot.</p></details>
     <details><summary>Does it install anything on my system?</summary><p>No. Everything lives in <code>.flito/</code> inside the repo: pixi, Apple's code at a pinned commit, the Python environment, the weights and the caches. <code>./flito uninstall</code> or deleting that folder removes it all.</p></details>
