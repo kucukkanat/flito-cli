@@ -951,24 +951,64 @@ def clean_mesh(src: str, dst: str, smooth: int, target_faces: int, texture: int 
 
 def face_front(path: str) -> None:
     """Stand the model up the glTF way: +Y up, front facing +Z. LiTo's frame is +Z up with the input picture's
-    camera on +X, so without this every viewer showed the model lying on its back. Wraps the scene in one node
-    (x->z, z->y: -120 degrees about (1,1,1)); the mesh data is untouched. Marks the node so a second call does nothing."""
+    camera on +X, so without this every viewer showed the model lying on its back. The turn (x->z, y->x, z->y) is
+    written into the vertex data itself (positions, normals, tangents), not into a node, so viewers that ignore node
+    transforms show it upright too. Marks the file so a second call does nothing."""
     import struct
+
+    import numpy as np
 
     with open(path, "rb") as f:
         data = f.read()
     magic, version, _ = struct.unpack_from("<III", data, 0)
     json_len, json_type = struct.unpack_from("<II", data, 12)
     doc = json.loads(data[20:20 + json_len])
-    rest = data[20 + json_len:]
-    nodes = doc.setdefault("nodes", [])
-    if any(n.get("name") == "flito_front" for n in nodes):
+    bin_at = 20 + json_len
+    bin_len, bin_type = struct.unpack_from("<II", data, bin_at)
+    binary = bytearray(data[bin_at + 8:bin_at + 8 + bin_len])
+    extras = doc.setdefault("asset", {}).setdefault("extras", {})
+    if extras.get("flito_y_up"):
         return
-    scene = doc["scenes"][doc.get("scene", 0)]
-    nodes.append({"name": "flito_front", "rotation": [-0.5, -0.5, -0.5, 0.5], "children": scene["nodes"]})
-    scene["nodes"] = [len(nodes) - 1]
+    nodes = doc.get("nodes", [])
+    for k, n in enumerate(nodes):  # an earlier flito turned the model with a wrapper node: unwrap it, then bake
+        if n.get("name") == "flito_front":
+            for sc in doc["scenes"]:
+                sc["nodes"] = [c for j in sc["nodes"] for c in (n["children"] if j == k else [j])]
+            del nodes[k]
+            for m in nodes:
+                if "children" in m:
+                    m["children"] = [c - (c > k) for c in m["children"]]
+            for sc in doc["scenes"]:
+                sc["nodes"] = [c - (c > k) for c in sc["nodes"]]
+            break
+    perm = [1, 2, 0]  # new (x, y, z) = old (y, z, x)
+    done = set()
+    for mesh in doc.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            for name in ("POSITION", "NORMAL", "TANGENT"):
+                i = prim["attributes"].get(name)
+                if i is None or i in done:
+                    continue
+                done.add(i)
+                acc = doc["accessors"][i]
+                if acc["componentType"] != 5126 or acc.get("sparse"):
+                    raise ValueError(f"{path}: {name} is not plain float32")
+                width = 4 if acc["type"] == "VEC4" else 3
+                view = doc["bufferViews"][acc["bufferView"]]
+                start = view.get("byteOffset", 0) + acc.get("byteOffset", 0)
+                stride = view.get("byteStride", width * 4) // 4
+                count = acc["count"]
+                arr = np.frombuffer(binary, np.float32, count=(count - 1) * stride + width, offset=start).copy()
+                rows = np.lib.stride_tricks.as_strided(arr, (count, width), (stride * 4, 4))
+                rows[:, :3] = rows[:, :3][:, perm]
+                binary[start:start + arr.nbytes] = arr.tobytes()
+                if "min" in acc:
+                    acc["min"] = [acc["min"][k] for k in perm] + acc["min"][3:]
+                    acc["max"] = [acc["max"][k] for k in perm] + acc["max"][3:]
+    extras["flito_y_up"] = True
     chunk = json.dumps(doc, separators=(",", ":")).encode()
     chunk += b" " * (-len(chunk) % 4)
+    rest = struct.pack("<II", bin_len, bin_type) + bytes(binary) + data[bin_at + 8 + bin_len:]
     out = struct.pack("<III", magic, version, 12 + 8 + len(chunk) + len(rest)) + \
         struct.pack("<II", len(chunk), json_type) + chunk + rest
     with open(path, "wb") as f:
