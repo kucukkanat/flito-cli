@@ -125,10 +125,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     q.add_argument("--quality", choices=list(QUALITIES), help="fast | default | best")
     p.add_argument("--splat", action="store_true", help="also write the Gaussian splat as .spz next to the .glb")
     p.add_argument("--faces", type=int, default=200_000, metavar="N",
-                   help="simplify the mesh to about N triangles (default 200000; 0 keeps all, often 1-2 million)")
+                   help="simplify the mesh to about N triangles (default 200000; 0 keeps all, about a million)")
     p.add_argument("--smooth", type=int, default=10, metavar="N",
                    help="Taubin smoothing iterations (default 10; 0 turns it off)")
-    p.add_argument("--raw", action="store_true", help="the decoder's mesh as is: same as --faces 0 --smooth 0")
+    p.add_argument("--texture", type=int, default=2048, metavar="SIZE",
+                   help="colour texture size in pixels (default 2048; 0 stores colours on the vertices instead)")
+    p.add_argument("--raw", action="store_true", help="the decoder's mesh as is: same as --faces 0 --smooth 0 --texture 0")
     p.add_argument("--no-color-mesh", action="store_true", help="geometry only, no vertex colours (a bit faster)")
     p.add_argument("--cells", choices=["finetuned", "original"], default=None,
                    help="mesh cells: the fine-tuned voxel decoder's (default) or the tokenizer's own")
@@ -144,8 +146,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--_work", help=argparse.SUPPRESS)
     args = p.parse_args(argv)
     args.quality = args.quality or "default"
+    if args.texture and not 256 <= args.texture <= 8192:
+        p.error("--texture: give a size from 256 to 8192, or 0 for vertex colours")
+    if args.no_color_mesh:
+        args.texture = 0
     if args.raw:
-        args.faces, args.smooth = 0, 0
+        args.faces, args.smooth, args.texture = 0, 0, 0
     return args
 
 
@@ -656,19 +662,30 @@ def stage_mesh(args: argparse.Namespace) -> None:
                 stats = u.get("stats", {})
     if not stats or raw_glb is None:
         fail("The mesh step ended without a file (run with -v to see the model's logs).")
+    gaussians = None
+    if args.texture:
+        import numpy as np
+
+        cached = getattr(demo.sdf.get("decoder"), "_cache", None) or []
+        gaussians = cached[-1][1].get("gaussians") if cached else None
+        if gaussians is None:
+            fail("No Gaussian colours to bake a texture from.", "pass --texture 0 to keep vertex colours")
+        np.savez(os.path.join(args._work, "gaussians.npz"), **gaussians)
     timings["mesh"] = time.time() - t
     out.done(f"mesh built in {timings['mesh']:.0f}s ({stats.get('num_faces', 0):,} faces)")
 
     faces = stats.get("num_faces")
-    if args.smooth or (args.faces and (faces or 0) > args.faces):
+    if args.texture or args.smooth or (args.faces and (faces or 0) > args.faces):
         STAGE["name"] = "cleaning up the mesh"
         demo.model_slots.clear()
         del slot, model, st_model
         release_memory()
         out.step("Cleaning up the mesh")
-        out.status(f"smoothing ({args.smooth} iterations) and simplifying to ~{args.faces:,} faces")
+        out.status(f"smoothing ({args.smooth} iterations) and simplifying to ~{args.faces:,} faces"
+                   + (f", baking a {args.texture}x{args.texture} texture" if args.texture else ""))
         t = time.time()
-        faces = clean_mesh(raw_glb, glb_path, smooth=args.smooth, target_faces=args.faces)
+        faces = clean_mesh(raw_glb, glb_path, smooth=args.smooth, target_faces=args.faces,
+                           texture=args.texture, gaussians=gaussians)
         timings["cleanup"] = time.time() - t
         out.done(f"{faces:,} faces in {timings['cleanup']:.0f}s")
     else:
@@ -704,7 +721,7 @@ def read_glb(path: str):
     return accessor(attrs["POSITION"]), accessor(prim["indices"]).reshape(-1, 3), colours
 
 
-def clean_mesh(src: str, dst: str, smooth: int, target_faces: int) -> int:
+def clean_mesh(src: str, dst: str, smooth: int, target_faces: int, texture: int = 0, gaussians=None) -> int:
     """
     Lightly smooth, then simplify, and write a GLB with vertex colours, normals and a matte material.
     Taubin smoothing keeps the volume (plain Laplacian shrinks it). It runs before the simplification: on a
@@ -732,6 +749,13 @@ def clean_mesh(src: str, dst: str, smooth: int, target_faces: int) -> int:
     m.remove_degenerate_triangles()
     m.remove_unreferenced_vertices()
     m.compute_vertex_normals()
+    if texture and gaussians is not None:
+        import flito_texture
+
+        v2, f2, n2, uv, image = flito_texture.bake(np.asarray(m.vertices), np.asarray(m.triangles),
+                                                   np.asarray(m.vertex_normals), gaussians, size=texture)
+        flito_texture.write_textured_glb(dst, v2, f2, n2, uv, image)
+        return len(f2)
     mesh = trimesh.Trimesh(np.asarray(m.vertices), np.asarray(m.triangles),
                            vertex_normals=np.asarray(m.vertex_normals), process=False)
     if m.has_vertex_colors():

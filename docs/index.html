@@ -88,7 +88,7 @@ pre .c{color:#8f84ad}
 /* pipeline */
 .band{background:var(--mint);color:var(--ink)}
 .band .sub{color:#1b1430cc}
-.pipe{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:30px}
+.pipe{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-top:30px}
 .pipe div{background:#ffffffb3;border-radius:18px;padding:16px;font-size:15px}
 .pipe b{display:block;font:600 19px Fredoka,sans-serif;margin-bottom:4px}
 .pipe i{font-style:normal;display:block;margin-top:8px;font-weight:800;color:var(--pink2)}
@@ -145,7 +145,7 @@ footer a{color:#fff}
       <div class="facts">
         <div><b>1 command</b>clone and run</div>
         <div><b id="heroTime">~3 min</b>per model on an M3 Pro</div>
-        <div><b>.glb</b>with vertex colours</div>
+        <div><b>.glb</b>with a baked texture</div>
       </div>
     </div>
     <div class="stage">
@@ -160,7 +160,7 @@ footer a{color:#fff}
   <div class="wrap">
     <div class="kicker">Gallery</div>
     <h2>Each of these started as a single picture</h2>
-    <p class="sub">The small picture is what went in. The model behind it is what flito wrote with its default settings (lightly smoothed, simplified to 200k faces), then compressed for the web. Drag to spin, scroll or pinch to zoom. The sides and backs are the model's own guesses.</p>
+    <p class="sub">The small picture is what went in. The model behind it is what flito wrote with its default settings (lightly smoothed, simplified to 200k faces, a 2048² baked texture), then compressed for the web. Drag to spin, scroll or pinch to zoom. The sides and backs are the model's own guesses.</p>
     <div class="gallery" id="galleryGrid"></div>
   </div>
 </section>
@@ -193,7 +193,8 @@ cd flito-cli</pre></div>
       <div><b>Look</b>A DINOv2 vision model reads the 518×518 picture.<i>part of ~49 s</i></div>
       <div><b>Imagine</b>FLiTo generates shape tokens in 1, 4 or 25 steps.<i>~49 s</i></div>
       <div><b>Splat</b>Tokens become 3D Gaussians with view-dependent colour.<i>~27 s</i></div>
-      <div><b>Mesh</b>LiTo's decoder builds a mesh, coloured from the Gaussians, then it's lightly smoothed and simplified.<i>~65 s</i></div>
+      <div><b>Mesh</b>LiTo's decoder builds a mesh, then it's lightly smoothed and simplified.<i>~65 s</i></div>
+      <div><b>Texture</b>The mesh is unwrapped and a 2048² texture is painted from the Gaussians.<i>~7 s</i></div>
     </div>
     <p style="margin-top:18px;font-size:15px">Times measured on an M3 Pro with 18 GB, default quality. Loading the model adds about a minute per run.</p>
   </div>
@@ -212,9 +213,10 @@ cd flito-cli</pre></div>
           <tr><td><code>--best</code></td><td>The 25-step teacher model. Much slower, 10–15 minutes.</td></tr>
           <tr><td><code>--faces N</code></td><td>Simplify to about N triangles. Default 200,000; <code>0</code> keeps all.</td></tr>
           <tr><td><code>--smooth N</code></td><td>Light smoothing passes on the mesh. Default 10; <code>0</code> is off.</td></tr>
-          <tr><td><code>--raw</code></td><td>The decoder's mesh as is: about a million triangles.</td></tr>
+          <tr><td><code>--texture SIZE</code></td><td>Baked texture size. Default 2048; <code>0</code> uses vertex colours.</td></tr>
+          <tr><td><code>--raw</code></td><td>The decoder's mesh as is: about a million triangles, vertex colours.</td></tr>
           <tr><td><code>--splat</code></td><td>Also write the Gaussian splat as <code>.spz</code>.</td></tr>
-          <tr><td><code>--no-color-mesh</code></td><td>Geometry only, no vertex colours.</td></tr>
+          <tr><td><code>--no-color-mesh</code></td><td>Geometry only, no colours.</td></tr>
           <tr><td><code>--keep-background</code></td><td>Skip background removal.</td></tr>
           <tr><td><code>--json</code></td><td>Print paths, sizes and timings as JSON on stdout.</td></tr>
           <tr><td><code>-f</code></td><td>Overwrite an existing output.</td></tr>

@@ -84,7 +84,7 @@ What the output looks like:
 ## Options
 
 ```text
-./flito IMAGE [-o OUT.glb] [--fast | --best] [--faces N] [--smooth N] [--raw]
+./flito IMAGE [-o OUT.glb] [--fast | --best] [--faces N] [--smooth N] [--texture SIZE] [--raw]
               [--splat] [--no-color-mesh] [--keep-background] [--json] [-q | -v] [-f]
 ```
 
@@ -94,11 +94,12 @@ What the output looks like:
 | `--fast` | FLiTo 1-step: quicker, a bit rougher. |
 | *(default)* | FLiTo 4-step: the balance. |
 | `--best` | The LiTo teacher, 25 steps: much slower (10–15 minutes per picture on an M3 Pro). |
-| `--faces N` | Simplify the mesh to about N triangles (default 200,000; `0` keeps all, often 1–2 million). |
+| `--faces N` | Simplify the mesh to about N triangles (default 200,000; `0` keeps all, about a million). |
 | `--smooth N` | Light Taubin smoothing passes on the mesh (default 10; `0` turns it off). |
-| `--raw` | The decoder's mesh exactly as it comes out (same as `--faces 0 --smooth 0`; about 1 million triangles, 30–40 MB). |
+| `--texture SIZE` | Size of the baked colour texture (default 2048). `0` stores colours on the vertices instead: blurrier, but no UV map. |
+| `--raw` | The decoder's mesh exactly as it comes out (same as `--faces 0 --smooth 0 --texture 0`; about 1 million triangles, 30–40 MB). |
 | `--splat` | Also write the Gaussian splat as `.spz` (view it with [Spark](https://sparkjs.dev) or [SuperSplat](https://superspl.at/editor)). |
-| `--no-color-mesh` | Geometry only, no vertex colours. |
+| `--no-color-mesh` | Geometry only, no colours. |
 | `--keep-background` | Don't remove the background. A transparent PNG skips removal automatically. |
 | `--json` | Print the result (paths, face count, timings) as JSON on stdout; progress is hidden. |
 | `-f`, `--force` | Overwrite an existing output file. |
@@ -166,7 +167,8 @@ web demo, without the web server, in two processes one after the other (see [Mem
 | Cut out | BRIA RMBG-2.0 background removal, on the CPU | ~22 s |
 | Look + imagine + splat | DINOv2 reads the 518×518 picture, FLiTo samples shape tokens, LiTo decodes them into 3D Gaussians (MLX) | ~30 s |
 | Mesh | a fresh process loads LiTo's tokenizer and SDF decoder, runs FlexiCubes, colours from the Gaussians | ~60 s |
-| Clean up | light Taubin smoothing, quadric simplification to ~200k triangles (Open3D), a matte material | ~5 s |
+| Clean up | light Taubin smoothing, quadric simplification to ~200k triangles (Open3D) | ~5 s |
+| Texture | UV unwrap ([xatlas](https://github.com/jpcy/xatlas)), then a 2048² colour texture sampled from the Gaussians ([below](#textures)) | ~7 s |
 
 About 2.5 minutes in all.
 
@@ -194,8 +196,25 @@ failure". `PYTORCH_ENABLE_MPS_FALLBACK=1` runs the few mesh operations the Mac G
 warm-up runs are skipped.
 
 The raw mesh comes out with about a million triangles (30–40 MB).
-By default flito smooths it lightly and simplifies it to about 200,000 triangles (about 5 MB), which looks the same
-as the full mesh at a fifth of the size. Pass `--raw` to keep it as is.
+By default flito smooths it lightly and simplifies it to about 200,000 triangles, which looks the same as the full
+mesh at a fifth of the size. Pass `--raw` to keep it as is.
+
+### Textures
+
+FLiTo's own mesh decoder colours each vertex from the nearest 3D Gaussians. On a 200k-triangle mesh that is only
+~100k colour samples, so runes, stitching and painted edges smudge. flito bakes a texture instead:
+
+1. **Unwrap.** [xatlas](https://github.com/jpcy/xatlas) cuts the mesh into ~2,500 charts and packs them into one
+   square. The mesh is first split into 27 boxes, which xatlas charts in parallel: ~3 s instead of ~50 s.
+2. **Rasterize.** Each texel learns its point and normal on the surface (NumPy, in UV space).
+3. **Sample.** Each texel's colour is a weighted mix of its 16 nearest Gaussians. A Gaussian counts more the more
+   opaque it is and the closer it lies along the surface, and much less when it sits off the surface along the normal:
+   one from the far side of a thin part, or from inside, would leave a dark speck.
+4. **Pad.** Colours grow a few texels past each chart's edge, so filtering and mipmaps don't show seams.
+
+The result is a standard glTF: positions, normals, UVs and one matte material with a JPEG base-colour texture
+(about 7.5 MB in all). Anything that reads glTF shows it, including tools that ignore vertex colours.
+It runs on the CPU in a few seconds; `--texture 0` gives the old vertex colours.
 
 Everything it downloads stays in `.flito/`, including the PyTorch, Hugging Face and background-removal caches. Set
 `FLITO_HOME` to keep it somewhere else.

@@ -5,7 +5,7 @@
     "kind": "Character",
     "hero": true,
     "faces": "200,000",
-    "seconds": 155,
+    "seconds": 159,
     "credit": {
       "title": "Cute Chick",
       "author": "iclartworks",
@@ -23,7 +23,7 @@
     "kind": "Prop",
     "hero": false,
     "faces": "200,000",
-    "seconds": 143,
+    "seconds": 153,
     "credit": {
       "title": "Stylized Tresure Chest",
       "author": "Mark Bai (bcfbox)",
@@ -40,8 +40,8 @@
     "title": "Arcane spellbook",
     "kind": "Prop",
     "hero": false,
-    "faces": "200,000",
-    "seconds": 145,
+    "faces": "199,999",
+    "seconds": 159,
     "credit": {
       "title": "Arcane Spellbook",
       "author": "Kayla Hill (kaylahill)",
@@ -59,7 +59,7 @@
     "kind": "Character",
     "hero": false,
     "faces": "200,000",
-    "seconds": 145,
+    "seconds": 156,
     "credit": {
       "title": "Cute Dragon",
       "author": "shakiller",
